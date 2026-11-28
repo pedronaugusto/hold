@@ -6,6 +6,10 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Pins aegis 0.5.0, xenoglyph 0.6.2, warp cf071a1 and airlock b789b8b, each on aegis 0.5.0.
+
 ## [0.2.0] - 2026-11-22
 
 ### Breaking
