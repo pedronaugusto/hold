@@ -73,7 +73,6 @@ pub fn dev(b: *std.Build, tools: type) void {
 
     tools.preflight.addCi(b, p, .{
         .tests = test_step,
-        .portable_tests = true,
         // The release tier fuzzes every parser.
         .hardened = .{ .fuzz_step = "parsers", .tsan_step = "unit", .fuzz_iterations = 3000 },
         // `bay bench` times them in ReleaseFast, by hand; never timed in CI,
