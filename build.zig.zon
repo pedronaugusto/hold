@@ -20,13 +20,13 @@
         },
 
         .warp = .{
-            .url = "git+https://github.com/pedronaugusto/warp#cf071a1c916add8b3d1c39256325e3d1acd6b4f6",
-            .hash = "warp-0.5.0-JASxFaFcMQCJpopmDRt9VPcQNYTdC-DCcP7m9Nw9Ywl8",
+            .url = "git+https://github.com/pedronaugusto/warp?ref=v0.5.1#fcb187afbffecfacb399fc6af047f25f482c3969",
+            .hash = "warp-0.5.1-JASxFYpcMQD_YOCanyVvVfAj_iQF29y0Mm5GSw1GgWwt",
         },
 
         .airlock = .{
-            .url = "git+https://github.com/pedronaugusto/airlock#b789b8bc1bb713e0f6415e79ca372d997025f222",
-            .hash = "airlock-0.7.0-rfvu6FJHCQCIz2081j6R68Fj9HbQLzMndWNMqtEfC9HY",
+            .url = "git+https://github.com/pedronaugusto/airlock?ref=v0.8.0#f57e6c7c5764cee54535f0e6cd8acba8dc54e66f",
+            .hash = "airlock-0.8.0-rfvu6DtHCQBXp94VQRdtmfSDP3fJbOj26DBI58Ak6OXF",
         },
 
         .xenoglyph = .{
@@ -36,8 +36,8 @@
     },
     .dev_dependencies = .{
         .shakedown = .{
-            .url = "git+https://github.com/pedronaugusto/shakedown#b99b768bd4e509b79d47f436772f822e8a74d5f9",
-            .hash = "shakedown-0.6.0-BR8U4yfuGwDC_l4tgOTpiOpHMqt2muRn6MpO85BLauE-",
+            .url = "git+https://github.com/pedronaugusto/shakedown#73426f3b7deca679a817f71f4e2c394deaf99b72",
+            .hash = "shakedown-0.6.0-BR8U49q-HACljmv9IHxsUOm4bA2HTgJ6EWiD6-Q93s4E",
         },
 
         .preflight = .{
