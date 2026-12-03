@@ -61,7 +61,7 @@ test "a tree extracts: files, directories, links, times and modes" {
     try std.testing.expectEqualStrings("hello\n", try readFile(tmp.dir, "hard", &buf));
     const st = try tmp.dir.statFile(std.testing.io, "d/a.txt", .{});
     try std.testing.expectEqual(t.nanoseconds, st.mtime.nanoseconds);
-    if (@import("builtin").os.tag != .windows) {
+    if (@import("builtin").target.os.tag != .windows) {
         // The set-user-ID bit and others' write are dropped.
         const run = try tmp.dir.statFile(std.testing.io, "d/run", .{});
         try std.testing.expectEqual(@as(u32, 0o755), @as(u32, @intCast(run.permissions.toMode() & 0o7777)));

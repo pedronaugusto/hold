@@ -183,7 +183,7 @@ fn listAll(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, into: *std.Array
         defer sub.close(io);
         var it = sub.iterate();
         while (try it.next(io)) |entry| {
-            const path = try std.fs.path.join(gpa, &.{ prefix, entry.name });
+            const path = try std.Io.Dir.path.join(gpa, &.{ prefix, entry.name });
             errdefer gpa.free(path);
             if (entry.kind == .directory) try pending.append(gpa, try gpa.dupe(u8, path));
             try into.append(gpa, path);
@@ -194,9 +194,9 @@ fn listAll(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, into: *std.Array
 /// Whether `target`, read from a link at `at` (a path relative to the
 /// root), stays inside the root when resolved by its components.
 fn staysInside(at: []const u8, target: []const u8) bool {
-    if (std.fs.path.isAbsolute(target)) return false;
+    if (std.Io.Dir.path.isAbsolute(target)) return false;
     var depth: isize = 0;
-    var parent = std.mem.tokenizeScalar(u8, std.fs.path.dirname(at) orelse "", '/');
+    var parent = std.mem.tokenizeScalar(u8, std.Io.Dir.path.dirname(at) orelse "", '/');
     while (parent.next()) |p| {
         if (!std.mem.eql(u8, p, ".")) depth += 1;
     }
@@ -294,7 +294,7 @@ test "an extraction of hostile names and links writes nothing outside its direct
             defer walkable.close(io);
             try listAll(gpa, io, walkable, &inside);
             for (inside.items) |path| {
-                var target: [std.fs.max_path_bytes]u8 = undefined;
+                var target: [std.Io.Dir.max_path_bytes]u8 = undefined;
                 const len = walkable.readLink(io, path, &target) catch continue;
                 errdefer std.debug.print("link {s} -> {s}\n", .{ path, target[0..len] });
                 try testing.expect(staysInside(path, target[0..len]));

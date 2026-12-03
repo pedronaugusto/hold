@@ -31,7 +31,7 @@ pub fn check(raw: []const u8, buffer: *[max_len]u8) CheckError!?[]const u8 {
     while (it.next()) |part| {
         if (part.len == 0 or std.mem.eql(u8, part, ".")) continue;
         if (std.mem.eql(u8, part, "..")) return error.UnsafeName;
-        if (builtin.os.tag == .windows and windowsReserved(part)) return error.UnsafeName;
+        if (builtin.target.os.tag == .windows and windowsReserved(part)) return error.UnsafeName;
         if (len != 0) {
             buffer[len] = '/';
             len += 1;

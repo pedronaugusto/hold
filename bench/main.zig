@@ -100,7 +100,7 @@ const Session = struct {
         defer root.close(s.io);
         for (trees) |t| for (t.names, t.files) |n, f| {
             const path = try s.arena.print("{s}/{s}", .{ t.name, n });
-            if (std.fs.path.dirname(path)) |d| try root.createDirPath(s.io, d);
+            if (std.Io.Dir.path.dirname(path)) |d| try root.createDirPath(s.io, d);
             try root.writeFile(s.io, .{ .sub_path = path, .data = f });
         };
     }

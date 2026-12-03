@@ -422,7 +422,7 @@ const Extraction = struct {
             const d = x.dirs.items[i];
             const split = splitPath(d.path);
             const parent = try x.dirOf(split.dir, true);
-            if (builtin.os.tag != .windows) try parent.setFilePermissions(x.io, split.base, permissions(x.dirMode(d.mode)), .{ .follow_symlinks = false });
+            if (builtin.target.os.tag != .windows) try parent.setFilePermissions(x.io, split.base, permissions(x.dirMode(d.mode)), .{ .follow_symlinks = false });
             if (x.options.times) if (d.mtime) |t| {
                 try airlock.setTimes(x.io, parent, split.base, .{ .modify_timestamp = .{ .new = t } });
             };
@@ -479,7 +479,7 @@ const Extraction = struct {
     /// the link itself, which a create under it finds empty, so what it opened is asked.
     fn openReal(x: *Extraction, d: Io.Dir, part: []const u8) OpenRealError!Io.Dir {
         const next = try d.openDir(x.io, part, .{ .follow_symlinks = false });
-        if (builtin.os.tag != .windows) return next;
+        if (builtin.target.os.tag != .windows) return next;
         errdefer next.close(x.io);
         if ((try airlock.stat(x.io, next, "", .{})).kind == .sym_link) return error.NotDir;
         return next;
