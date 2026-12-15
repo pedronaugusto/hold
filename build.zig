@@ -89,12 +89,6 @@ pub fn dev(b: *std.Build, tools: type) void {
     tools.preflight.addConsumerCheck(b, p, .{
         .package = "hold",
         .program = p.path("ci/consumer.zig"),
-        .packages = &.{
-            p.dependency("aegis", .{ .target = target, .optimize = optimize }),
-            p.dependency("warp", .{ .target = target, .optimize = optimize }),
-            p.dependency("airlock", .{ .target = target, .optimize = optimize }),
-            p.dependency("xenoglyph", .{ .target = target, .optimize = optimize }),
-        },
         .modules = &.{"hold"},
     });
 }

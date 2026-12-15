@@ -1,7 +1,7 @@
 .{
     .name = .hold,
     .version = "0.2.1",
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
     .fingerprint = 0x1fca0d077a62d08e,
     // What a consumer fetches: the module and its documents. The tests,
     // benchmarks, examples and CI stay in the repository.
@@ -20,7 +20,7 @@
         },
 
         .warp = .{
-            .url = "git+https://github.com/pedronaugusto/warp?ref=v0.5.1#f84a1b687d93fb6f45292427ad5fcbabbaa0784e",
+            .url = "git+https://github.com/pedronaugusto/warp#f84a1b687d93fb6f45292427ad5fcbabbaa0784e",
             .hash = "warp-0.5.1-JASxFcBdMQDX6fs8eydVVddfgsJRcWLjhSFtWy-nb4I1",
         },
 
@@ -41,8 +41,8 @@
         },
 
         .preflight = .{
-            .url = "git+https://github.com/pedronaugusto/preflight#ee424dd85c1e5cbaa292bb8f7b30ef8733332282",
-            .hash = "preflight-0.19.0-LX1ZwjAOIQAq0Q4Wj74l0EOsJIlz40zk71zn378AmvC2",
+            .url = "git+https://github.com/pedronaugusto/preflight#6035884a07b737574557b51d1e5b39b60ad22d0d",
+            .hash = "preflight-0.20.0-LX1ZwpI4KwCPrj5pSJCAurhg8ZXvYlEPxEtKW-y-bSwo",
         },
     },
 }
