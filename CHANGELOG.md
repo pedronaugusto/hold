@@ -11,7 +11,7 @@ follow [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Pins aegis 0.5.0, xenoglyph 0.6.2, warp 0.5.1 and airlock 0.8.0.
-- Development on preflight 67c59be, and the workflow generated for its ci, release and nightly tiers.
+- Development on preflight 5c92696, and the workflow generated for its ci, release and nightly tiers.
 - Requires Zig 0.17.1 (`minimum_zig_version`), the family's Zig.
 
 ## [0.2.0] - 2026-11-22
