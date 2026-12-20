@@ -300,5 +300,12 @@ test "an extraction of hostile names and links writes nothing outside its direct
                 try testing.expect(staysInside(path, target[0..len]));
             }
         }
-    }.one, .{ .cases = 300 });
+    }.one, .{
+        .cases = 300,
+        .regressions = &.{
+            // 0.2.1: a symbolic link over a written file, hard-linked from a
+            // shallower name (file a/b, link a/b -> ../a, hard link b -> a/b).
+            "3:2:0:0:0:0:0:0:1:0:1:0:0:3:2:0:1:3:0:1:0:0:1:0:5:1",
+        },
+    });
 }

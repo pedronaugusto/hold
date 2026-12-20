@@ -44,7 +44,11 @@ The rules hold by default; turning one off takes an option whose name says it is
    target stays inside the destination however it is followed (`name.checkLink`: `..` only as
    a prefix of the target, read from the link's directory); `.refuse` makes none, and
    `.any_unsafe` makes them as the archive says. A hard link must name a file this extraction
-   wrote. Links are made after every file, so no later entry is written through one. Two
+   wrote, and that file must still be under the name when the link is made: its identity
+   (airlock's `FileId`, read from the file as it is written) is compared with what the name
+   holds, read without following a link. Otherwise a symbolic link made over the file would
+   be hard-linked itself, its target checked only where the archive put it, and from a
+   shallower name it leads out (0.2.1 and before). Links are made after every file, so no later entry is written through one. Two
    names that fold together on a case-insensitive filesystem route no write anywhere new,
    since no write follows a link.
 3. **Bombs.** Every byte written was declared first. A declared size is enforced exactly:

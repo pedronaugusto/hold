@@ -136,6 +136,136 @@ test "a hard link to anything this extraction did not write is refused" {
     }
 }
 
+test "a hard link to a written file a symbolic link replaced is refused: the link would lead out from a shallower name" {
+    // The shape shakedown found in 0.2.1: a symbolic link inside where it
+    // stands, a/b -> ../a, made over the file a/b, then hard-linked to b,
+    // where the same link reads ../a from the top and leads out.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    if (!try linksAllowed(tmp.dir)) return error.SkipZigTest;
+    // Deep enough that the link reaches the filesystem's root from the top.
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "a/b", .size = 4 }, .contents = "data" },
+        .{ .entry = .{ .name = "a/b", .kind = .symlink, .link = "../a" } },
+        .{ .entry = .{ .name = "b", .kind = .hardlink, .link = "a/b" } },
+        .{ .entry = .{ .name = "p/q/r/s", .size = 4 }, .contents = "data" },
+        .{ .entry = .{ .name = "p/q/r/s", .kind = .symlink, .link = "../../../etc" } },
+        .{ .entry = .{ .name = "etc", .kind = .hardlink, .link = "p/q/r/s" } },
+    });
+    defer gpa.free(archive);
+    for ([_]hold.Extract.Place{ .rename, .in_place }) |place| {
+        for ([_]hold.Extract.Links{ .contained, .any_unsafe }) |links| {
+            try tmp.dir.createDirPath(std.testing.io, "dest");
+            const dest = try tmp.dir.openDir(std.testing.io, "dest", .{});
+            defer dest.close(std.testing.io);
+            var diagnostic: hold.Diagnostic = .{};
+            try std.testing.expectError(error.UnsafeLink, extractTar(dest, archive, .{ .links = links, .place = place, .diagnostic = &diagnostic }));
+            try std.testing.expectEqual(hold.Diagnostic.Reason.unsafe_link, diagnostic.reason);
+            try std.testing.expectError(error.FileNotFound, dest.statFile(std.testing.io, "b", .{ .follow_symlinks = false }));
+            try std.testing.expectError(error.FileNotFound, dest.statFile(std.testing.io, "etc", .{ .follow_symlinks = false }));
+            try tmp.dir.deleteTree(std.testing.io, "dest");
+        }
+    }
+}
+
+test "a hard link to a written name another entry replaced is refused, whatever replaced it" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    if (!try linksAllowed(tmp.dir)) return error.SkipZigTest;
+    const shapes = [_][]const Item{
+        // A directory over the written file.
+        &.{
+            .{ .entry = .{ .name = "a/b", .size = 4 }, .contents = "data" },
+            .{ .entry = .{ .name = "a/b/", .kind = .directory } },
+            .{ .entry = .{ .name = "h", .kind = .hardlink, .link = "a/b" } },
+        },
+        // A symbolic link over the written file's directory.
+        &.{
+            .{ .entry = .{ .name = "d/f", .size = 4 }, .contents = "data" },
+            .{ .entry = .{ .name = "d", .kind = .symlink, .link = "." } },
+            .{ .entry = .{ .name = "h", .kind = .hardlink, .link = "d/f" } },
+        },
+        // A symbolic link over the written file, linked from a deeper name.
+        &.{
+            .{ .entry = .{ .name = "f", .size = 4 }, .contents = "data" },
+            .{ .entry = .{ .name = "f", .kind = .symlink, .link = "g" } },
+            .{ .entry = .{ .name = "x/y/h", .kind = .hardlink, .link = "f" } },
+        },
+    };
+    for (shapes) |items| {
+        for ([_]hold.Extract.Place{ .rename, .in_place }) |place| {
+            const archive = try tarOf(gpa, items);
+            defer gpa.free(archive);
+            try tmp.dir.createDirPath(std.testing.io, "dest");
+            const dest = try tmp.dir.openDir(std.testing.io, "dest", .{});
+            defer dest.close(std.testing.io);
+            // Refused, by one rule or another: never a link to what is there.
+            if (extractTar(dest, archive, .{ .place = place })) |_| return error.Extracted else |_| {}
+            try std.testing.expectError(error.FileNotFound, dest.statFile(std.testing.io, "h", .{ .follow_symlinks = false }));
+            try std.testing.expectError(error.FileNotFound, dest.statFile(std.testing.io, "x/y/h", .{ .follow_symlinks = false }));
+            try tmp.dir.deleteTree(std.testing.io, "dest");
+        }
+    }
+}
+
+test "a hard link to a written name a later file or hard link replaced links what is there now" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "f", .size = 3 }, .contents = "one" },
+        .{ .entry = .{ .name = "f", .size = 3 }, .contents = "two" },
+        .{ .entry = .{ .name = "g", .size = 5 }, .contents = "three" },
+        .{ .entry = .{ .name = "h", .kind = .hardlink, .link = "f" } },
+        .{ .entry = .{ .name = "f", .kind = .hardlink, .link = "g" } },
+        .{ .entry = .{ .name = "k", .kind = .hardlink, .link = "f" } },
+    });
+    defer gpa.free(archive);
+    for ([_]hold.Extract.Place{ .rename, .in_place }) |place| {
+        try tmp.dir.createDirPath(std.testing.io, "dest");
+        const dest = try tmp.dir.openDir(std.testing.io, "dest", .{});
+        defer dest.close(std.testing.io);
+        const summary = try extractTar(dest, archive, .{ .place = place });
+        try std.testing.expectEqual(@as(u64, 3), summary.links);
+        var buf: [8]u8 = undefined;
+        try std.testing.expectEqualStrings("two", try readFile(dest, "h", &buf));
+        try std.testing.expectEqualStrings("three", try readFile(dest, "f", &buf));
+        try std.testing.expectEqualStrings("three", try readFile(dest, "k", &buf));
+        try tmp.dir.deleteTree(std.testing.io, "dest");
+    }
+}
+
+test "a zip's symbolic link over a written file is made only where it stays inside: zip and 7z carry no hard links" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    if (!try linksAllowed(tmp.dir)) return error.SkipZigTest;
+    for ([_][]const u8{ "../a", "../../x" }) |target| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+        defer zw.deinit();
+        try zw.add(.{ .entry = .{ .name = "a/b" } }, "data");
+        try zw.add(.{ .entry = .{ .name = "a/b", .kind = .symlink, .link = target } }, "");
+        try zw.finish("");
+        var archive = try hold.zip.Archive.open(gpa, .{ .memory = out.written() }, .{});
+        defer archive.deinit();
+        try tmp.dir.createDirPath(std.testing.io, "dest");
+        const dest = try tmp.dir.openDir(std.testing.io, "dest", .{});
+        defer dest.close(std.testing.io);
+        const result = hold.extract(std.testing.io, gpa, dest, .{ .zip = &archive }, .{});
+        if (std.mem.eql(u8, target, "../a")) {
+            _ = try result;
+            var buf: [8]u8 = undefined;
+            const len = try dest.readLink(std.testing.io, "a/b", &buf);
+            try std.testing.expectEqualStrings("../a", buf[0..len]);
+        } else try std.testing.expectError(error.UnsafeLink, result);
+        try tmp.dir.deleteTree(std.testing.io, "dest");
+    }
+}
+
 test "devices and FIFOs are refused unless skipped" {
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});

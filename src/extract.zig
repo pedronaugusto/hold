@@ -183,8 +183,10 @@ const Extraction = struct {
     summary: Summary = .{},
     /// The deferred work's strings.
     arena: std.heap.ArenaAllocator.State = .{},
-    /// Files this extraction wrote, which hard links may name.
-    written: std.StringHashMapUnmanaged(void) = .empty,
+    /// Files this extraction wrote, which hard links may name, each with
+    /// the identity of the file written there: a hard link is made only to
+    /// that file, found under its name when the link is made.
+    written: std.StringHashMapUnmanaged(airlock.FileId) = .empty,
     symlinks: std.ArrayList(Deferred) = .empty,
     hardlinks: std.ArrayList(Deferred) = .empty,
     dirs: std.ArrayList(DirFix) = .empty,
@@ -303,11 +305,13 @@ const Extraction = struct {
         if (x.options.times) if (e.mtime) |t| {
             try pending.file().setTimestamps(x.io, .{ .modify_timestamp = .{ .new = t }, .access_timestamp = .init(e.atime) });
         };
+        // Read from the file itself, which its rename keeps.
+        const id = try airlock.FileId.of(x.io, pending.file());
         p.batch.addPending(x.io, pending, .replace); // `room` made space
         in_batch = true;
         p.pending_count += 1;
         x.added(x.walk.index);
-        try x.written.put(x.gpa, try x.dupe(path), {});
+        try x.written.put(x.gpa, try x.dupe(path), id);
         x.summary.files += 1;
     }
 
@@ -388,25 +392,45 @@ const Extraction = struct {
             const parent = try x.dirOf(split.dir, true);
             // Made durable with the batch, through its directory.
             _ = try airlock.symLink(x.io, parent, l.target, split.base, .{ .sync = .{ .level = .none } });
+            // A file this extraction wrote of the name is gone, the link in
+            // its place: a hard link to the name would link the link itself,
+            // whose target was checked only where it stands and can lead
+            // out from a shallower name.
+            _ = x.written.remove(l.path);
             try x.touch(split.dir, l.entry);
             x.summary.links += 1;
         }
         for (x.hardlinks.items) |l| {
-            if (!x.written.contains(l.target)) {
+            const id = x.written.get(l.target) orelse {
                 Diagnostic.set(x.options.diagnostic, l.entry, 0, .unsafe_link);
                 return error.UnsafeLink;
-            }
+            };
             const from = splitPath(l.target);
             const to = splitPath(l.path);
             // Room for both, so opening the second never closes the first.
             try x.reserve(depth(from.dir) + depth(to.dir));
             const from_dir = try x.dirOf(from.dir, false);
+            // The name still holds the file written there, the link itself
+            // asked and never followed: a link (which `hardLink` would link
+            // itself), a directory, or any other file is refused, whatever
+            // the bookkeeping says.
+            const there = airlock.FileId.ofPath(x.io, from_dir, from.base, .{ .follow_symlinks = false }) catch |err| switch (err) {
+                error.FileNotFound, error.NotDir => null,
+                else => |other| return other,
+            };
+            if (there == null or !there.?.eql(id)) {
+                Diagnostic.set(x.options.diagnostic, l.entry, 0, .unsafe_link);
+                return error.UnsafeLink;
+            }
             const to_dir = try x.dirOf(to.dir, true);
             to_dir.deleteFile(x.io, to.base) catch |err| switch (err) {
                 error.FileNotFound => {},
                 else => |other| return other,
             };
             try airlock.hardLink(x.io, from_dir, from.base, to_dir, to.base);
+            // A written file's name linked over now names the linked file,
+            // which a later hard link to it still finds.
+            if (x.written.getPtr(l.path)) |at| at.* = id;
             try x.touch(to.dir, l.entry);
             x.summary.links += 1;
         }
