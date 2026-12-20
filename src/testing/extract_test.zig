@@ -260,6 +260,8 @@ test "a zip's symbolic link over a written file is made only where it stays insi
             _ = try result;
             var buf: [8]u8 = undefined;
             const len = try dest.readLink(std.testing.io, "a/b", &buf);
+            // Windows keeps the target with its own separator: `..\a`.
+            if (@import("builtin").target.os.tag == .windows) std.mem.replaceScalar(u8, buf[0..len], '\\', '/');
             try std.testing.expectEqualStrings("../a", buf[0..len]);
         } else try std.testing.expectError(error.UnsafeLink, result);
         try tmp.dir.deleteTree(std.testing.io, "dest");

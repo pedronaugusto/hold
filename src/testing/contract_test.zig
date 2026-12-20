@@ -191,16 +191,21 @@ fn listAll(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, into: *std.Array
     }
 }
 
+/// A path's separators: Windows reads `\` as one too, and a link's target
+/// reads back with it (`..\a`), so a check split at `/` alone would take
+/// `..\..` for one name inside.
+const separators = if (@import("builtin").target.os.tag == .windows) "/\\" else "/";
+
 /// Whether `target`, read from a link at `at` (a path relative to the
 /// root), stays inside the root when resolved by its components.
 fn staysInside(at: []const u8, target: []const u8) bool {
     if (std.Io.Dir.path.isAbsolute(target)) return false;
     var depth: isize = 0;
-    var parent = std.mem.tokenizeScalar(u8, std.Io.Dir.path.dirname(at) orelse "", '/');
+    var parent = std.mem.tokenizeAny(u8, std.Io.Dir.path.dirname(at) orelse "", separators);
     while (parent.next()) |p| {
         if (!std.mem.eql(u8, p, ".")) depth += 1;
     }
-    var it = std.mem.tokenizeScalar(u8, target, '/');
+    var it = std.mem.tokenizeAny(u8, target, separators);
     while (it.next()) |p| {
         if (std.mem.eql(u8, p, "..")) depth -= 1 else if (!std.mem.eql(u8, p, ".")) depth += 1;
         if (depth < 0) return false;
