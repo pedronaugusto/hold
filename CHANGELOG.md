@@ -6,6 +6,32 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-20
+
+### Security
+
+- `extract` could leave a symbolic link in the destination that leads
+  anywhere outside it, under the default `links = .contained`, in every
+  release from 0.1.0 through 0.2.1. A tar archive (zip and 7z carry no
+  hard links) with a file, a symbolic link of the same name made over it,
+  and a hard link to that name was extracted with the hard link made to
+  the symbolic link itself. The link's target was checked only where the
+  archive put it, so a target such as `../../../etc` that stays inside at
+  a deep name leads out from the hard link's shallower name, and with
+  enough `..` reaches any path. hold wrote nothing outside the destination
+  while extracting, and a later extraction does not write through the link;
+  the danger is to whatever reads or writes the extracted tree afterwards,
+  which follows the link out of it. Upgrade to 0.2.2. A hard link is now
+  made only to the file this extraction wrote under its target's name,
+  checked when the link is made by the file's identity (device and inode,
+  or volume and file id), the name read without following a link: a
+  symbolic link, a directory or any other file there is `error.UnsafeLink`.
+  A symbolic link made over a written file also takes that name out of
+  the files hard links may name. Found by the property "an extraction of
+  hostile names and links writes nothing outside its directory and leaves
+  no link leading out"; its tape is kept in the property's regressions,
+  and each route has a named test.
+
 ## [0.2.1] - 2026-12-18
 
 ### Changed
