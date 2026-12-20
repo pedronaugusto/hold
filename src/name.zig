@@ -60,7 +60,8 @@ fn windowsReserved(part: []const u8) bool {
 
 pub const LinkError = error{
     /// An absolute target, a `..` after a named component, or more leading
-    /// `..` than the link's directory is deep.
+    /// `..` than the link's directory is deep; on Windows a reserved
+    /// component, as `check` refuses in a name.
     UnsafeLink,
 };
 
@@ -68,7 +69,10 @@ pub const LinkError = error{
 /// the destination however it is followed: the target is relative, its
 /// `..` components only lead it (one after a named component could climb
 /// out of a directory that is itself a link), and they climb no higher
-/// than the link's directory is deep.
+/// than the link's directory is deep. On Windows a named component is held
+/// to the rule names are (`windowsReserved`): Win32 strips a component's
+/// trailing dots and spaces, so `.. ` or `...` could climb as `..` does,
+/// and a device name or a stream is not the file it names.
 pub fn checkLink(path: []const u8, target: []const u8) LinkError!void {
     if (target.len == 0 or target[0] == '/') return error.UnsafeLink;
     if (std.mem.findScalar(u8, target, 0) != null or std.mem.findScalar(u8, target, '\\') != null) return error.UnsafeLink;
@@ -83,7 +87,10 @@ pub fn checkLink(path: []const u8, target: []const u8) LinkError!void {
             if (named) return error.UnsafeLink;
             ups += 1;
             if (ups > depth) return error.UnsafeLink;
-        } else named = true;
+        } else {
+            if (builtin.target.os.tag == .windows and windowsReserved(part)) return error.UnsafeLink;
+            named = true;
+        }
     }
 }
 
@@ -105,4 +112,12 @@ test checkLink {
     try std.testing.expectError(error.UnsafeLink, checkLink("link", "/etc"));
     // Through another link: `sub/l` may itself point anywhere inside.
     try std.testing.expectError(error.UnsafeLink, checkLink("l2", "sub/l/.."));
+    // Components Windows reads as something else: refused there as in a
+    // name, ordinary names elsewhere.
+    for ([_][]const u8{ ".. /x", "... /x", "con", "a/nul.txt", "ab:stream" }) |target| {
+        if (builtin.target.os.tag == .windows)
+            try std.testing.expectError(error.UnsafeLink, checkLink("a/b/link", target))
+        else
+            try checkLink("a/b/link", target);
+    }
 }

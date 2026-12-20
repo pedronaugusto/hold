@@ -31,6 +31,11 @@ follow [Semantic Versioning](https://semver.org/).
   hostile names and links writes nothing outside its directory and leaves
   no link leading out"; its tape is kept in the property's regressions,
   and each route has a named test.
+- On Windows, a symbolic link's target is held to the rule entry names
+  already were: a component Windows reads as something else (a trailing
+  dot or space, which Win32 strips, so `.. ` or `...` could climb as `..`
+  does; a device name; a stream after a colon) is `error.UnsafeLink`.
+  Names and targets holding `\` were already refused on every system.
 
 ## [0.2.1] - 2026-12-18
 
