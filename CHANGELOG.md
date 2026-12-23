@@ -52,6 +52,8 @@ follow [Semantic Versioning](https://semver.org/).
   a longer one is `error.UnsafeLink`, and under `links = .refuse` a target is not read at all.
 - A hard link between two deeply nested directories links the file it names.
 - Extraction leaves a file where it is under a hard link to its own name.
+- Extraction refuses a symbolic link's target as its entry is read, before the entries after it, and under
+  `.any_unsafe` too one longer than the longest path (`name.max_len`).
 
 ## [0.2.3] - 2026-12-20
 

@@ -618,3 +618,39 @@ test "a hard link to its own name, or to one that is the file already, leaves th
         try std.testing.expectEqualStrings("data", try readFile(tmp.dir, "g", &buf));
     }
 }
+
+test "a tar link whose target is refused is refused at its entry, and one longer than any path always is" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // One global record gives every link the target.
+    const target = try gpa.alloc(u8, 512 * 1024);
+    defer gpa.free(target);
+    @memset(target, 'x');
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+    try tw.global(.{ .entry = .{ .name = "g" }, .records = &.{.{ .key = "linkpath", .value = target }} });
+    try tw.add(.{ .entry = .{ .name = "a" } }, "data");
+    for (0..64) |_| try tw.add(.{ .entry = .{ .name = "l", .kind = .symlink, .link = "a" } }, "");
+    try tw.finish();
+    for ([_]hold.Extract.Links{ .contained, .any_unsafe }) |links| {
+        var in: std.Io.Reader = .fixed(out.written());
+        var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{});
+        defer tr.deinit();
+        var counting: shakedown.alloc.Counting = .init(gpa);
+        var diagnostic: hold.Diagnostic = .{};
+        try std.testing.expectError(error.UnsafeLink, hold.extract(std.testing.io, counting.allocator(), tmp.dir, .{ .tar = &tr }, .{ .links = links, .diagnostic = &diagnostic }));
+        try std.testing.expectEqual(@as(u64, 1), diagnostic.entry);
+        try std.testing.expectEqual(hold.Diagnostic.Reason.unsafe_link, diagnostic.reason);
+        try std.testing.expect(counting.peak_bytes < 2 << 20);
+    }
+
+    // Refused before the entries after it are read, this one a device.
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "l", .kind = .symlink, .link = "../x" } },
+        .{ .entry = .{ .name = "null", .kind = .character_device } },
+    });
+    defer gpa.free(archive);
+    try std.testing.expectError(error.UnsafeLink, extractTar(tmp.dir, archive, .{}));
+}

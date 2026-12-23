@@ -103,8 +103,9 @@ pub const Summary = struct {
 pub const Error = error{
     /// A name with a way out of the destination (`name.check`).
     UnsafeName,
-    /// A symbolic link that could lead out, or a hard link to anything but
-    /// a file this extraction wrote; any link under `.refuse`.
+    /// A symbolic link that could lead out, or whose target is longer than
+    /// any path (`name.max_len`), or a hard link to anything but a file
+    /// this extraction wrote; any link under `.refuse`.
     UnsafeLink,
     /// A parent of the entry is a symbolic link or not a directory.
     ThroughLink,
@@ -251,6 +252,9 @@ const Extraction = struct {
             .symlink => {
                 if (x.options.links == .refuse) return x.fail(.unsafe_link, error.UnsafeLink);
                 const target = if (item.link_contents) |l| l else e.link;
+                // Before the target is kept until the links are made.
+                if (target.len > name_.max_len) return x.fail(.unsafe_link, error.UnsafeLink);
+                if (x.options.links == .contained) name_.checkLink(path, target) catch return x.fail(.unsafe_link, error.UnsafeLink);
                 try x.symlinks.append(x.gpa, .{ .path = try x.dupe(path), .target = try x.dupe(target), .entry = x.entry });
             },
             .hardlink => {
@@ -383,12 +387,12 @@ const Extraction = struct {
         };
     }
 
-    /// Symbolic links, then hard links, after every file: no later entry
-    /// is ever written through one.
+    /// Symbolic links, their targets checked as their entries were read,
+    /// then hard links, after every file: no later entry is ever written
+    /// through one.
     fn links(x: *Extraction) Error!void {
         for (x.symlinks.items) |l| {
             x.entry = l.entry;
-            if (x.options.links == .contained) name_.checkLink(l.path, l.target) catch return x.fail(.unsafe_link, error.UnsafeLink);
             const split = splitPath(l.path);
             const parent = try x.dirOf(split.dir, true);
             // Made durable with the batch, through its directory.
