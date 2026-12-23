@@ -494,3 +494,52 @@ test "in place, a failed extraction removes the files of its open batch" {
     var it = tmp.dir.iterate();
     try std.testing.expectEqual(@as(?std.Io.Dir.Entry, null), try it.next(std.testing.io));
 }
+
+test "a failed extraction's diagnostic names the entry, counted from zero, and why" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const Reason = hold.Diagnostic.Reason;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var diagnostic: hold.Diagnostic = .{};
+    {
+        const archive = try tarOf(gpa, &.{.{ .entry = .{ .name = "../x" } }});
+        defer gpa.free(archive);
+        try std.testing.expectError(error.UnsafeName, extractTar(tmp.dir, archive, .{ .diagnostic = &diagnostic }));
+        try std.testing.expectEqual(@as(u64, 0), diagnostic.entry);
+        try std.testing.expectEqual(Reason.unsafe_name, diagnostic.reason);
+    }
+    {
+        // A file where the entry's directory goes.
+        try tmp.dir.writeFile(io, .{ .sub_path = "taken", .data = "" });
+        const archive = try tarOf(gpa, &.{ .{ .entry = .{ .name = "a" } }, .{ .entry = .{ .name = "taken/b" } }, .{ .entry = .{ .name = "c" } } });
+        defer gpa.free(archive);
+        try std.testing.expectError(error.ThroughLink, extractTar(tmp.dir, archive, .{ .diagnostic = &diagnostic }));
+        try std.testing.expectEqual(@as(u64, 1), diagnostic.entry);
+        try std.testing.expectEqual(Reason.through_link, diagnostic.reason);
+    }
+    {
+        // A link's parent is found after the last entry, and is the link's
+        // still.
+        const archive = try tarOf(gpa, &.{ .{ .entry = .{ .name = "a" } }, .{ .entry = .{ .name = "taken/l", .kind = .symlink, .link = "a" } }, .{ .entry = .{ .name = "c" } } });
+        defer gpa.free(archive);
+        try std.testing.expectError(error.ThroughLink, extractTar(tmp.dir, archive, .{ .diagnostic = &diagnostic }));
+        try std.testing.expectEqual(@as(u64, 1), diagnostic.entry);
+        try std.testing.expectEqual(Reason.through_link, diagnostic.reason);
+    }
+    // A zip entry's changed contents, through the directory.
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    try zw.add(.{ .entry = .{ .name = "z" }, .method = .stored }, "first");
+    try zw.add(.{ .entry = .{ .name = "y" }, .method = .stored }, "contents");
+    try zw.finish("");
+    const bytes = out.written();
+    bytes[std.mem.find(u8, bytes, "contents").?] ^= 1;
+    var archive = try hold.zip.Archive.open(gpa, .{ .memory = bytes }, .{});
+    defer archive.deinit();
+    try std.testing.expectError(error.Corrupt, hold.extract(io, gpa, tmp.dir, .{ .zip = &archive }, .{ .diagnostic = &diagnostic }));
+    try std.testing.expectEqual(@as(u64, 1), diagnostic.entry);
+    try std.testing.expectEqual(Reason.crc_mismatch, diagnostic.reason);
+}

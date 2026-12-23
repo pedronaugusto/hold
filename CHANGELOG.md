@@ -45,6 +45,9 @@ follow [Semantic Versioning](https://semver.org/).
 - `tar.Writer` gives a hard link that carries contents a pax `size` record, which says to a reader that they
   follow; outside pax such a link is `error.Unrepresentable`.
 - `tar.Writer` writes nothing of an entry it refuses as `error.Unrepresentable`, a GNU long name or link included.
+- A failed extraction's `Diagnostic` names its entry counted from zero, that of a link or a directory finished
+  after the last entry too, and says why contents failed (`crc_mismatch`, `size_mismatch`, `authentication`,
+  `codec`, `truncated`) and that a parent is a link or no directory (`through_link`).
 
 ## [0.2.3] - 2026-12-20
 

@@ -148,6 +148,7 @@ pub fn extract(io: Io, gpa: Allocator, dir: Io.Dir, source: Source, options: Opt
     var x: Extraction = .{ .io = io, .gpa = gpa, .root = .of(dir), .options = options, .walk = .{ .source = source }, .publish = publish };
     defer x.deinit();
     while (try x.walk.next(io, gpa, options)) |item| {
+        x.entry = x.walk.index;
         try io.checkCancel();
         try x.one(item);
     }
@@ -179,6 +180,8 @@ const Extraction = struct {
     root: aegis.own.Unowned(Io.Dir),
     options: Options,
     walk: Walk,
+    /// The entry being made, counted from zero: the diagnostic's.
+    entry: u64 = 0,
     publish: *Publish,
     summary: Summary = .{},
     /// The deferred work's strings.
@@ -222,7 +225,7 @@ const Extraction = struct {
     }
 
     fn fail(x: *Extraction, reason: Diagnostic.Reason, e: anytype) @TypeOf(e) {
-        Diagnostic.set(x.options.diagnostic, x.walk.index, 0, reason);
+        Diagnostic.set(x.options.diagnostic, x.entry, 0, reason);
         return e;
     }
 
@@ -241,20 +244,20 @@ const Extraction = struct {
         switch (e.kind) {
             .directory => {
                 _ = try x.dirOf(path, true);
-                try x.dirs.append(x.gpa, .{ .path = try x.dupe(path), .mode = e.mode, .mtime = e.mtime, .entry = x.walk.index });
+                try x.dirs.append(x.gpa, .{ .path = try x.dupe(path), .mode = e.mode, .mtime = e.mtime, .entry = x.entry });
                 x.summary.directories += 1;
             },
             .file => try x.file(path, e, item.contents.?),
             .symlink => {
                 if (x.options.links == .refuse) return x.fail(.unsafe_link, error.UnsafeLink);
                 const target = if (item.link_contents) |l| l else e.link;
-                try x.symlinks.append(x.gpa, .{ .path = try x.dupe(path), .target = try x.dupe(target), .entry = x.walk.index });
+                try x.symlinks.append(x.gpa, .{ .path = try x.dupe(path), .target = try x.dupe(target), .entry = x.entry });
             },
             .hardlink => {
                 if (x.options.links == .refuse) return x.fail(.unsafe_link, error.UnsafeLink);
                 var target_buffer: [name_.max_len]u8 = undefined;
                 const target = (name_.check(e.link, &target_buffer) catch return x.fail(.unsafe_link, error.UnsafeLink)) orelse return x.fail(.unsafe_link, error.UnsafeLink);
-                try x.hardlinks.append(x.gpa, .{ .path = try x.dupe(path), .target = try x.dupe(target), .entry = x.walk.index });
+                try x.hardlinks.append(x.gpa, .{ .path = try x.dupe(path), .target = try x.dupe(target), .entry = x.entry });
             },
             .character_device, .block_device, .fifo, .other => switch (x.options.specials) {
                 .refuse => return x.fail(.special, error.Special),
@@ -295,7 +298,7 @@ const Extraction = struct {
             try x.io.checkCancel();
             const n = contents.stream(w, .limited(1 << 20)) catch |err| switch (err) {
                 error.EndOfStream => break,
-                error.ReadFailed => return x.walk.contentsError(),
+                error.ReadFailed => return x.walk.contentsError(x.options),
                 error.WriteFailed => return writeError(pending.cause()),
             };
             x.summary.bytes += n;
@@ -310,7 +313,7 @@ const Extraction = struct {
         p.batch.addPending(x.io, pending, .replace); // `room` made space
         in_batch = true;
         p.pending_count += 1;
-        x.added(x.walk.index);
+        x.added(x.entry);
         try x.written.put(x.gpa, try x.dupe(path), id);
         x.summary.files += 1;
     }
@@ -384,10 +387,8 @@ const Extraction = struct {
     /// is ever written through one.
     fn links(x: *Extraction) Error!void {
         for (x.symlinks.items) |l| {
-            if (x.options.links == .contained) name_.checkLink(l.path, l.target) catch {
-                Diagnostic.set(x.options.diagnostic, l.entry, 0, .unsafe_link);
-                return error.UnsafeLink;
-            };
+            x.entry = l.entry;
+            if (x.options.links == .contained) name_.checkLink(l.path, l.target) catch return x.fail(.unsafe_link, error.UnsafeLink);
             const split = splitPath(l.path);
             const parent = try x.dirOf(split.dir, true);
             // Made durable with the batch, through its directory.
@@ -401,10 +402,8 @@ const Extraction = struct {
             x.summary.links += 1;
         }
         for (x.hardlinks.items) |l| {
-            const id = x.written.get(l.target) orelse {
-                Diagnostic.set(x.options.diagnostic, l.entry, 0, .unsafe_link);
-                return error.UnsafeLink;
-            };
+            x.entry = l.entry;
+            const id = x.written.get(l.target) orelse return x.fail(.unsafe_link, error.UnsafeLink);
             const from = splitPath(l.target);
             const to = splitPath(l.path);
             // Room for both, so opening the second never closes the first.
@@ -418,10 +417,7 @@ const Extraction = struct {
                 error.FileNotFound, error.NotDir => null,
                 else => |other| return other,
             };
-            if (there == null or !there.?.eql(id)) {
-                Diagnostic.set(x.options.diagnostic, l.entry, 0, .unsafe_link);
-                return error.UnsafeLink;
-            }
+            if (there == null or !there.?.eql(id)) return x.fail(.unsafe_link, error.UnsafeLink);
             const to_dir = try x.dirOf(to.dir, true);
             to_dir.deleteFile(x.io, to.base) catch |err| switch (err) {
                 error.FileNotFound => {},
@@ -444,6 +440,7 @@ const Extraction = struct {
         while (i > 0) {
             i -= 1;
             const d = x.dirs.items[i];
+            x.entry = d.entry;
             const split = splitPath(d.path);
             const parent = try x.dirOf(split.dir, true);
             if (builtin.target.os.tag != .windows) try parent.setFilePermissions(x.io, split.base, permissions(x.dirMode(d.mode)), .{ .follow_symlinks = false });
@@ -484,10 +481,10 @@ const Extraction = struct {
                         else => |other| return other,
                     };
                     // The directory it was made in gained a name.
-                    try x.touch(if (pos == 0) "" else path[0 .. pos - 1], x.walk.index);
-                    break :blk x.openReal(d, part) catch |again| return through(again);
+                    try x.touch(if (pos == 0) "" else path[0 .. pos - 1], x.entry);
+                    break :blk x.openReal(d, part) catch |again| return x.through(again);
                 },
-                else => |other| return through(other),
+                else => |other| return x.through(other),
             };
             errdefer next.close(x.io);
             const key = try x.gpa.dupe(u8, path[0 .. pos + part.len]);
@@ -507,6 +504,14 @@ const Extraction = struct {
         errdefer next.close(x.io);
         if ((try airlock.stat(x.io, next, "", .{})).kind == .sym_link) return error.NotDir;
         return next;
+    }
+
+    /// A link or a file where a directory was wanted.
+    fn through(x: *Extraction, err: OpenRealError) Error {
+        return switch (err) {
+            error.SymLinkLoop, error.NotDir => x.fail(.through_link, error.ThroughLink),
+            else => |other| other,
+        };
     }
 
     /// Room in `opened` for `n` more directories: when there is none,
@@ -541,15 +546,7 @@ fn writeError(cause: ?anyerror) Error {
     return error.WriteFailed;
 }
 
-/// A link or a file where a directory was wanted.
 const OpenRealError = Io.Dir.OpenError || airlock.StatError;
-
-fn through(err: OpenRealError) Error {
-    return switch (err) {
-        error.SymLinkLoop, error.NotDir => error.ThroughLink,
-        else => |other| other,
-    };
-}
 
 /// The directories in `path`, itself included.
 fn depth(path: []const u8) usize {
@@ -569,7 +566,10 @@ fn permissions(mode: u32) Io.File.Permissions {
 /// Each format's entries and contents, one at a time.
 const Walk = struct {
     source: Source,
+    /// The item given last, counted from zero.
     index: u64 = 0,
+    /// Items asked for.
+    asked: u64 = 0,
     /// zip through the central directory: where the records are, the
     /// open entry's contents and its local extra fields.
     records: ?ZipArchive.Iterator = null,
@@ -598,7 +598,8 @@ const Walk = struct {
     fn next(w: *Walk, io: Io, gpa: Allocator, options: Options) Error!?Item {
         _ = io;
         w.gpa = gpa;
-        w.index += 1;
+        w.index = w.asked;
+        w.asked += 1;
         switch (w.source) {
             .tar => |r| {
                 const e = (r.next() catch |err| return mapTar(err)) orelse return null;
@@ -649,46 +650,43 @@ const Walk = struct {
 
     /// A zip link's target: its contents, bounded as a header is.
     fn readLink(w: *Walk, r: *Io.Reader, options: Options) Error![]const u8 {
-        _ = options;
         w.link_buffer.clearRetainingCapacity();
         var aw: Io.Writer.Allocating = .fromArrayList(w.gpa, &w.link_buffer);
         defer w.link_buffer = aw.toArrayList();
         _ = r.streamRemaining(&aw.writer) catch |err| switch (err) {
-            error.ReadFailed => return w.contentsError(),
+            error.ReadFailed => return w.contentsError(options),
             error.WriteFailed => return error.OutOfMemory,
         };
         if (aw.written().len > name_.max_len) return error.UnsafeLink;
         return aw.written();
     }
 
-    /// What was wrong behind a contents reader's `ReadFailed`.
-    fn contentsError(w: *Walk) Error {
-        switch (w.source) {
-            .tar => |r| if (r.err()) |e| return switch (e) {
-                error.Truncated => error.Truncated,
-            },
-            .zip_stream => |s| if (s.err()) |e| return switch (e) {
-                error.Truncated => error.Truncated,
-                error.LimitExceeded => error.LimitExceeded,
-                error.OutOfMemory => error.OutOfMemory,
-                else => error.Corrupt,
-            },
-            .zip => if (w.zip_open) if (w.zip_contents.err()) |e| return switch (e) {
-                error.Truncated => error.Truncated,
-                error.LimitExceeded => error.LimitExceeded,
-                error.OutOfMemory => error.OutOfMemory,
-                else => error.Corrupt,
-            },
-            .sevenz => |a| if (a.err()) |e| return switch (e) {
-                error.Truncated => error.Truncated,
-                error.WrongPassword => error.WrongPassword,
-                error.Canceled => error.Canceled,
-                error.LimitExceeded => error.LimitExceeded,
-                error.OutOfMemory => error.OutOfMemory,
-                else => error.Corrupt,
-            },
-        }
-        return error.ReadFailed;
+    /// What a contents reader of any format fails with.
+    const Failure = TarReader.ContentsError || ZipStream.ContentsError || ZipArchive.Contents.Error || SevenzArchive.Error;
+
+    /// What was wrong behind a contents reader's `ReadFailed`, the reason
+    /// on the diagnostic where the entry's own bytes are at fault.
+    fn contentsError(w: *Walk, options: Options) Error {
+        const failure: ?Failure = switch (w.source) {
+            .tar => |r| r.err(),
+            .zip_stream => |s| s.err(),
+            .zip => if (w.zip_open) w.zip_contents.err() else null,
+            .sevenz => |a| a.err(),
+        };
+        const reason: Diagnostic.Reason, const e: Error = switch (failure orelse return error.ReadFailed) {
+            error.Truncated => .{ .truncated, error.Truncated },
+            error.WrongPassword => .{ .authentication, error.WrongPassword },
+            error.AuthenticationFailed => .{ .authentication, error.Corrupt },
+            error.SizeMismatch => .{ .size_mismatch, error.Corrupt },
+            error.CrcMismatch => .{ .crc_mismatch, error.Corrupt },
+            error.CorruptStream => .{ .codec, error.Corrupt },
+            error.InvalidDescriptor => .{ .header_field, error.Corrupt },
+            error.Canceled => return error.Canceled,
+            error.LimitExceeded => return error.LimitExceeded,
+            error.OutOfMemory => return error.OutOfMemory,
+        };
+        Diagnostic.set(options.diagnostic, w.index, 0, reason);
+        return e;
     }
 };
 
