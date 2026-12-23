@@ -671,3 +671,26 @@ test "a time past what Windows holds is given a file and a directory as the near
         try std.testing.expectEqual(@as(u64, 1), summary.files);
     }
 }
+
+test "a directory named twice keeps its last entry's time and mode, whatever the order" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const first = hold.Entry.seconds(1_000_000_000);
+    const last = hold.Entry.seconds(1_600_000_000);
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "d/e/", .kind = .directory, .mode = 0o700, .mtime = first } },
+        .{ .entry = .{ .name = "d/", .kind = .directory, .mode = 0o700, .mtime = first } },
+        .{ .entry = .{ .name = "d/e/f" }, .contents = "data" },
+        .{ .entry = .{ .name = "d/", .kind = .directory, .mode = 0o755, .mtime = last } },
+        .{ .entry = .{ .name = "d/e", .kind = .directory, .mode = 0o755, .mtime = last } },
+    });
+    defer gpa.free(archive);
+    _ = try extractTar(tmp.dir, archive, .{});
+    for ([_][]const u8{ "d", "d/e" }) |path| {
+        const st = try tmp.dir.statFile(std.testing.io, path, .{});
+        try std.testing.expectEqual(last.nanoseconds, st.mtime.nanoseconds);
+        if (@import("builtin").target.os.tag != .windows)
+            try std.testing.expectEqual(@as(u32, 0o755), @as(u32, @intCast(st.permissions.toMode() & 0o7777)));
+    }
+}

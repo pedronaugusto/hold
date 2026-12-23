@@ -204,7 +204,20 @@ const Extraction = struct {
     const max_open = 64;
 
     const Deferred = struct { path: []const u8, target: []const u8, entry: u64 };
-    const DirFix = struct { path: []const u8, mode: ?u32, mtime: ?Io.Timestamp, entry: u64 };
+    const DirFix = struct {
+        path: []const u8,
+        mode: ?u32,
+        mtime: ?Io.Timestamp,
+        entry: u64,
+
+        /// Deepest first, a directory's entries together, the last first.
+        fn before(_: void, a: DirFix, b: DirFix) bool {
+            const depths = std.math.order(depth(a.path), depth(b.path));
+            if (depths != .eq) return depths == .gt;
+            const paths = std.mem.order(u8, a.path, b.path);
+            return if (paths != .eq) paths == .lt else a.entry > b.entry;
+        }
+    };
 
     fn deinit(x: *Extraction) void {
         x.walk.deinit();
@@ -449,14 +462,13 @@ const Extraction = struct {
         return there.eql(id);
     }
 
-    /// Directories' permissions and times, last and deepest first: writing
-    /// a directory's entries changes its time, and a read-only directory
-    /// must still take them.
+    /// Directories' permissions and times, last and deepest first, each
+    /// directory's from its last entry: writing a directory's entries
+    /// changes its time, and a read-only directory must still take them.
     fn directories(x: *Extraction) Error!void {
-        var i = x.dirs.items.len;
-        while (i > 0) {
-            i -= 1;
-            const d = x.dirs.items[i];
+        std.mem.sort(DirFix, x.dirs.items, {}, DirFix.before);
+        for (x.dirs.items, 0..) |d, i| {
+            if (i != 0 and std.mem.eql(u8, d.path, x.dirs.items[i - 1].path)) continue;
             x.entry = d.entry;
             const split = splitPath(d.path);
             const parent = try x.dirOf(split.dir, true);
