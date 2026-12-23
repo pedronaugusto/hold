@@ -570,7 +570,7 @@ test "a zip link whose target is longer than any path is refused without its con
 }
 
 /// `n` directories of the name `c`, each in the one before: `c/c/`.
-fn nested(comptime c: u8, comptime n: usize) *const [2 * n]u8 {
+inline fn nested(comptime c: u8, comptime n: usize) *const [2 * n]u8 {
     comptime {
         var path: [2 * n]u8 = @splat('/');
         for (0..n) |i| path[2 * i] = c;
