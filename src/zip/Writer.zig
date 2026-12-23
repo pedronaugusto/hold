@@ -383,7 +383,8 @@ fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw) BeginError!void 
     const local_zip64 = switch (h.zip64) {
         .always => true,
         .auto => big_size or big_compressed,
-        .never => if (big_size or big_compressed) return error.TooLarge else false,
+        // The offset's field is the central record's alone.
+        .never => if (big_size or big_compressed or w.offset >= 0xffffffff) return error.TooLarge else false,
     };
     var flags: u16 = 0;
     if (descriptor) flags |= format.Flags.descriptor;

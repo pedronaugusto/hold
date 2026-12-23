@@ -359,3 +359,17 @@ test "an entry whose method warp has no encoder for writes nothing, and the next
     try std.testing.expectEqualStrings("b", (try st.next()).?.entry.name);
     try std.testing.expectEqual(null, try st.next());
 }
+
+test "an entry that may take no ZIP64 field is refused where its offset needs one" {
+    const gpa = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    // As after 4 GiB of entries.
+    zw.offset = 0xffffffff;
+    try std.testing.expectError(error.TooLarge, zw.add(.{ .entry = .{ .name = "a" }, .zip64 = .never }, "data"));
+    try std.testing.expectEqual(@as(usize, 0), out.written().len);
+    zw.offset = 0xfffffffe;
+    try zw.add(.{ .entry = .{ .name = "a" }, .zip64 = .never }, "data");
+}

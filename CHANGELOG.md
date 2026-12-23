@@ -26,6 +26,8 @@ follow [Semantic Versioning](https://semver.org/).
   short of the header's size, or an output that fails.
 - `zip.Writer.begin` with a method warp has no encoder for writes nothing (`error.UnsupportedMethod`), so the
   archive goes on with the next entry.
+- `zip.Writer` refuses an entry whose `zip64` is `.never` where its offset in the archive needs ZIP64
+  (`error.TooLarge`), before writing any of it.
 
 ## [0.2.3] - 2026-12-20
 
