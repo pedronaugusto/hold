@@ -60,6 +60,8 @@ pub const Reader = struct {
     keystream: aegis.Secret([16]u8) = .init(undefined),
     used: u8 = 16,
     failure: ?Error = null,
+    /// Private: the MAC was read and is the one computed.
+    verified: bool = false,
     /// Private: staged plaintext, for a decoder that reads it in place.
     staging: [16 * 1024]u8 = undefined,
 
@@ -134,9 +136,11 @@ pub const Reader = struct {
         }
     }
 
-    /// After the ciphertext: its MAC must be the one computed.
+    /// After the ciphertext: its MAC must be the one computed. It is read
+    /// once, and the reader stays at its end.
     fn end(r: *Reader) Io.Reader.StreamError {
         if (r.failure != null) return error.ReadFailed;
+        if (r.verified) return error.EndOfStream;
         var stored: [mac_len]u8 = undefined;
         readAll(r.inner, &stored) catch |e| return switch (e) {
             error.Truncated => r.fail(error.Truncated),
@@ -145,6 +149,7 @@ pub const Reader = struct {
         var computed: [HmacSha1.mac_length]u8 = undefined;
         r.mac.exposeMut().final(&computed);
         if (!aegis.secret.equal(mac_len, computed[0..mac_len], &stored).declassify("the MAC's verdict is the entry's authentication, reported as it is")) return r.fail(error.AuthenticationFailed);
+        r.verified = true;
         return error.EndOfStream;
     }
 

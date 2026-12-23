@@ -13,6 +13,8 @@ follow [Semantic Versioning](https://semver.org/).
   zero or a superscript one, two or three, were taken as ordinary names.
 - A zip NTFS time field (0x000a) shorter than its four reserved bytes holds no time: `zip.Archive.open` and
   `zip.Stream.next` read the entry with its DOS time.
+- An AES-encrypted zip entry whose method is zstd reads to its end, and any AES entry stays at its end when it is
+  read again there.
 
 ## [0.2.3] - 2026-12-20
 

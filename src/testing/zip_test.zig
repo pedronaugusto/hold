@@ -1,4 +1,5 @@
 const std = @import("std");
+const aegis = @import("aegis");
 const hold = @import("../hold.zig");
 
 fn readAll(gpa: std.mem.Allocator, archive: *hold.zip.Archive, record: hold.zip.Record) ![]u8 {
@@ -9,6 +10,70 @@ fn readAll(gpa: std.mem.Allocator, archive: *hold.zip.Archive, record: hold.zip.
     errdefer out.deinit();
     _ = try c.reader().streamRemaining(&out.writer);
     return out.toOwnedSlice();
+}
+
+/// The stored bytes of `record`'s entry in the archive `bytes`.
+fn storedBytes(bytes: []u8, record: hold.zip.Record) []u8 {
+    const at: usize = @intCast(record.offset);
+    const name_len: usize = std.mem.readInt(u16, bytes[at + 26 ..][0..2], .little);
+    const extra_len: usize = std.mem.readInt(u16, bytes[at + 28 ..][0..2], .little);
+    return bytes[at + 30 + name_len + extra_len ..][0..@intCast(record.compressed)];
+}
+
+/// `plain` compressed by `method`, as an entry stores it.
+fn compress(gpa: std.mem.Allocator, method: hold.zip.Method, plain: []const u8) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    try zw.add(.{ .entry = .{ .name = "a" }, .method = method }, plain);
+    try zw.finish("");
+    var archive = try hold.zip.Archive.open(gpa, .{ .memory = out.written() }, .{});
+    defer archive.deinit();
+    return gpa.dupe(u8, storedBytes(out.written(), archive.find("a").?));
+}
+
+/// An archive of one AE-2 entry "a", AES-256 under the password `hold`:
+/// `compressed` by `method`, `size` bytes of contents.
+fn encryptedZip(gpa: std.mem.Allocator, method: hold.zip.Method, compressed: []const u8, size: u64) ![]u8 {
+    const HmacSha1 = std.crypto.auth.hmac.HmacSha1;
+    const Aes256 = std.crypto.core.aes.Aes256;
+    // Salt, verifier, ciphertext, MAC.
+    const stored = try gpa.alloc(u8, 16 + 2 + compressed.len + 10);
+    defer gpa.free(stored);
+    @memset(stored[0..16], 7);
+    var keys: [32 + 32 + 2]u8 = undefined;
+    try std.crypto.pwhash.pbkdf2(&keys, "hold", stored[0..16], 1000, HmacSha1);
+    stored[16..18].* = keys[64..66].*;
+    const cipher: std.crypto.core.aes.AesEncryptCtx(Aes256) = .init(keys[0..32].*);
+    const body = stored[18..][0..compressed.len];
+    var keystream: [16]u8 = undefined;
+    for (body, compressed, 0..) |*b, c, i| {
+        if (i % 16 == 0) {
+            var counter: [16]u8 = undefined;
+            std.mem.writeInt(u128, &counter, i / 16 + 1, .little);
+            cipher.encrypt(&keystream, &counter);
+        }
+        b.* = c ^ keystream[i % 16];
+    }
+    var mac: [HmacSha1.mac_length]u8 = undefined;
+    HmacSha1.create(&mac, body, keys[32..64]);
+    @memcpy(stored[18 + compressed.len ..], mac[0..10]);
+
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    const field = [_]u8{ 0x01, 0x99, 7, 0, 2, 0, 'A', 'E', 3, @intCast(@backingInt(method)), 0 };
+    const w = try zw.beginRaw(.{ .entry = .{ .name = "a" }, .method = .aes, .extra = &field }, .{ .crc = 0, .size = size, .compressed = stored.len });
+    try w.writeAll(stored);
+    try zw.end();
+    try zw.finish("");
+    const bytes = try out.toOwnedSlice();
+    // The encrypted flag, in the local header and in the record.
+    bytes[6] |= 1;
+    bytes[std.mem.findLast(u8, bytes, "PK\x01\x02").? + 8] |= 1;
+    return bytes;
 }
 
 test "a name without the UTF-8 flag: an MS-DOS host's code page 437 decoded, another host's bytes kept" {
@@ -156,5 +221,27 @@ test "an NTFS field too short for its reserved bytes holds no time, and the entr
         var st: hold.zip.Stream = .init(gpa, &in, &.{}, .{});
         defer st.deinit();
         try std.testing.expectEqual(t.nanoseconds, (try st.next()).?.entry.mtime.?.nanoseconds);
+    }
+}
+
+test "an AES entry reads to its end by every method, and stays at it" {
+    const gpa = std.testing.allocator;
+    var password: aegis.SecretBytes = try .init(gpa, 4);
+    defer password.deinit(gpa);
+    try password.replace("hold");
+    const plain = "sealed contents, sealed contents, sealed contents";
+    for ([_]hold.zip.Method{ .stored, .deflate, .zstd }) |method| {
+        const compressed = try compress(gpa, method, plain);
+        defer gpa.free(compressed);
+        const bytes = try encryptedZip(gpa, method, compressed, plain.len);
+        defer gpa.free(bytes);
+        var archive = try hold.zip.Archive.open(gpa, .{ .memory = bytes }, .{});
+        defer archive.deinit();
+        var c: hold.zip.Archive.Contents = undefined;
+        try archive.contents(&c, archive.find("a").?, &.{}, .{ .password = &password });
+        defer c.deinit();
+        var buf: [64]u8 = undefined;
+        try std.testing.expectEqualStrings(plain, buf[0..try c.reader().readSliceShort(&buf)]);
+        for (0..2) |_| try std.testing.expectEqual(@as(usize, 0), try c.reader().readSliceShort(&buf));
     }
 }
