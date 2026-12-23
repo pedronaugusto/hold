@@ -245,3 +245,54 @@ test "an AES entry reads to its end by every method, and stays at it" {
         for (0..2) |_| try std.testing.expectEqual(@as(usize, 0), try c.reader().readSliceShort(&buf));
     }
 }
+
+/// Reads the entry `name` of the archive `bytes` to its end, or fails with
+/// what was wrong with it.
+fn readEntry(gpa: std.mem.Allocator, bytes: []const u8, name: []const u8) !void {
+    var password: aegis.SecretBytes = try .init(gpa, 4);
+    defer password.deinit(gpa);
+    try password.replace("hold");
+    var archive = try hold.zip.Archive.open(gpa, .{ .memory = bytes }, .{});
+    defer archive.deinit();
+    var c: hold.zip.Archive.Contents = undefined;
+    try archive.contents(&c, archive.find(name).?, &.{}, .{ .password = &password });
+    defer c.deinit();
+    var sink_buffer: [256]u8 = undefined;
+    var sink: std.Io.Writer.Discarding = .init(&sink_buffer);
+    _ = c.reader().streamRemaining(&sink.writer) catch return c.err() orelse error.ReadFailed;
+}
+
+test "an AES entry's MAC is checked where its codec ends before it" {
+    const gpa = std.testing.allocator;
+    // 7-Zip's deflated entry, then a bit of its MAC changed.
+    const original = for (@import("testdata").zip) |c| {
+        if (std.mem.eql(u8, c.name, "zip/7zz-aes256.zip")) break c.archive;
+    } else unreachable; // unreachable: the index has it
+    const changed = try gpa.dupe(u8, original);
+    defer gpa.free(changed);
+    try readEntry(gpa, changed, "text.txt");
+    {
+        var archive = try hold.zip.Archive.open(gpa, .{ .memory = original }, .{});
+        defer archive.deinit();
+        const record = archive.find("text.txt").?;
+        try std.testing.expectEqual(hold.zip.Method.deflate, record.method);
+        const stored = storedBytes(changed, record);
+        stored[stored.len - 1] ^= 1;
+    }
+    try std.testing.expectError(error.AuthenticationFailed, readEntry(gpa, changed, "text.txt"));
+
+    // More after the DEFLATE stream than a reader stages: read through the
+    // MAC too, so a bit of it changed is seen.
+    const plain = "sealed contents, sealed contents, sealed contents";
+    const deflated = try compress(gpa, .deflate, plain);
+    defer gpa.free(deflated);
+    const longer = try gpa.alloc(u8, deflated.len + 40 * 1024);
+    defer gpa.free(longer);
+    @memset(longer, 0);
+    @memcpy(longer[0..deflated.len], deflated);
+    const bytes = try encryptedZip(gpa, .deflate, longer, plain.len);
+    defer gpa.free(bytes);
+    try readEntry(gpa, bytes, "a");
+    bytes[30 * 1024] ^= 1;
+    try std.testing.expectError(error.AuthenticationFailed, readEntry(gpa, bytes, "a"));
+}

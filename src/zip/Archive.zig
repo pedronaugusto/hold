@@ -256,6 +256,8 @@ pub fn contents(a: *Archive, c: *Contents, record: Record, buffer: []u8, options
     // AE-2 entries carry no CRC: the MAC authenticates them instead.
     const crc: ?u32 = if (record.aes) |info| (if (info.version == 2) null else record.crc) else record.crc;
     c.checked = .init(c.decoder.reader(), record.entry.size, crc, buffer);
+    // A codec ends by its own stream, short of the MAC after it.
+    if (c.decrypt) |*d| c.checked.beneath = &d.interface;
 }
 
 pub const LocalError = error{

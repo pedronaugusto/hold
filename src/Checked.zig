@@ -20,6 +20,10 @@ expected: ?u32,
 /// Private: whether the decoder must end with these bytes. A 7z entry
 /// that is one of several in a folder's stream is followed by the next.
 ends: bool = true,
+/// The stream the decoder reads, where that has an end of its own to check
+/// (an AES entry's MAC): a decoder may stop before it, so it is read to its
+/// end once the decoder ends.
+beneath: ?*Io.Reader = null,
 failure: ?Error = null,
 
 pub const Error = error{
@@ -86,6 +90,7 @@ fn end(c: *Checked) Io.Reader.Error {
     }
     _ = c.inner.peekByte() catch |e| switch (e) {
         error.EndOfStream => {
+            if (c.beneath) |r| _ = try r.discardRemaining();
             if (c.expected) |want| if (c.crc.final() != want) return c.fail(error.CrcMismatch);
             return error.EndOfStream;
         },

@@ -15,6 +15,9 @@ follow [Semantic Versioning](https://semver.org/).
   `zip.Stream.next` read the entry with its DOS time.
 - An AES-encrypted zip entry whose method is zstd reads to its end, and any AES entry stays at its end when it is
   read again there.
+- An AES-encrypted zip entry is read through to its authentication code whatever its method, DEFLATE and LZMA,
+  which end by themselves, included: contents changed after they were encrypted fail with
+  `error.AuthenticationFailed`.
 
 ## [0.2.3] - 2026-12-20
 
