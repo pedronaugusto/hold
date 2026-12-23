@@ -6,6 +6,12 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, extraction refuses every device name, in an entry's name (`error.UnsafeName`) and in a symbolic
+  link's target (`error.UnsafeLink`): one with spaces before its extension (`NUL .txt`), and `COM` or `LPT` with a
+  zero or a superscript one, two or three, were taken as ordinary names.
+
 ## [0.2.3] - 2026-12-20
 
 ### Changed

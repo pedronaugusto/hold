@@ -82,10 +82,10 @@ The rules hold by default; turning one off takes an option whose name says it is
    libarchive writes, where a crash may leave a partial file under its name. The checks, the
    batch and the discard on failure are the same either way.
 7. **Windows.** Reserved device names with any extension (`CON`, `NUL`, `COM1`...), a colon
-   (an alternate data stream), and a trailing dot or space are refused there. Directory
-   permissions are not set. Symbolic links are made through airlock (`target_kind`, read from
-   the target, which extraction makes before its links), and hard links through airlock's
-   `hardLink`, since std makes neither there.
+   (an alternate data stream), and a trailing dot or space are refused there, by airlock's
+   `windowsEscapes`. Directory permissions are not set. Symbolic links are made through
+   airlock (`target_kind`, read from the target, which extraction makes before its links),
+   and hard links through airlock's `hardLink`, since std makes neither there.
 
 ## Edges
 

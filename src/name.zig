@@ -3,6 +3,7 @@
 //! rewrites a name; this is the separate check extraction makes.
 const std = @import("std");
 const builtin = @import("builtin");
+const airlock = @import("airlock");
 
 pub const CheckError = error{
     /// An absolute path, a drive or UNC prefix, a `..` component, a NUL,
@@ -43,19 +44,12 @@ pub fn check(raw: []const u8, buffer: *[max_len]u8) CheckError!?[]const u8 {
     return buffer[0..len];
 }
 
-/// A component Windows would read as something else: a device name with
-/// any extension, a colon (a stream name), or a trailing dot or space,
-/// which Windows strips.
+/// Whether Windows would read `part`, one component, as something else: a
+/// device name with any extension and spaces before it, a colon (a stream
+/// name), or a trailing dot or space, which Windows strips. The rules are
+/// airlock's.
 fn windowsReserved(part: []const u8) bool {
-    if (part[part.len - 1] == '.' or part[part.len - 1] == ' ') return true;
-    if (std.mem.findScalar(u8, part, ':') != null) return true;
-    const stem = part[0 .. std.mem.findScalar(u8, part, '.') orelse part.len];
-    const devices = [_][]const u8{ "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$" };
-    for (devices) |d| if (std.ascii.eqlIgnoreCase(stem, d)) return true;
-    if (stem.len == 4 and std.ascii.isDigit(stem[3]) and stem[3] != '0') {
-        if (std.ascii.eqlIgnoreCase(stem[0..3], "COM") or std.ascii.eqlIgnoreCase(stem[0..3], "LPT")) return true;
-    }
-    return false;
+    return airlock.windowsEscapes(part) != null;
 }
 
 pub const LinkError = error{
@@ -103,6 +97,15 @@ test check {
     }
 }
 
+test "a device name is reserved with spaces before its extension, and a port by a zero or a superscript digit" {
+    for ([_][]const u8{ "con", "NUL.txt", "NUL .txt", "aux  .tar.gz", "CONIN$", "COM0", "com1", "LPT9.log", "COM\u{b9}", "lpt\u{b2}.txt", "COM\u{b3} .c", "ab:stream", "a.", "a " }) |part| {
+        try std.testing.expect(windowsReserved(part));
+        var buf: [max_len]u8 = undefined;
+        if (builtin.target.os.tag == .windows) try std.testing.expectError(error.UnsafeName, check(part, &buf));
+    }
+    for ([_][]const u8{ "console", "com", "com10", "LPT\u{b4}", "a.nul", "x nul", ".a" }) |part| try std.testing.expect(!windowsReserved(part));
+}
+
 test checkLink {
     try checkLink("a/b/link", "../c");
     try checkLink("a/b/link", "../../c");
@@ -114,7 +117,7 @@ test checkLink {
     try std.testing.expectError(error.UnsafeLink, checkLink("l2", "sub/l/.."));
     // Components Windows reads as something else: refused there as in a
     // name, ordinary names elsewhere.
-    for ([_][]const u8{ ".. /x", "... /x", "con", "a/nul.txt", "ab:stream" }) |target| {
+    for ([_][]const u8{ ".. /x", "... /x", "con", "a/nul.txt", "a/NUL .txt", "COM0", "ab:stream" }) |target| {
         if (builtin.target.os.tag == .windows)
             try std.testing.expectError(error.UnsafeLink, checkLink("a/b/link", target))
         else
