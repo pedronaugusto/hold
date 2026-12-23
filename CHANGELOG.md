@@ -12,6 +12,7 @@ follow [Semantic Versioning](https://semver.org/).
 - `tar.Reader.records` gives the global records each key once and in no order, where they came in order.
   `tar.Reader.global`, private, and `tar.Reader.Records.global` are a map by key and its iterator
   (`tar.Reader.Globals`), where they were the records encoded.
+- `sevenz.Archive.Cursor`, private, has no `key`: the archive keeps it.
 
 ### Fixed
 
@@ -60,6 +61,8 @@ follow [Semantic Versioning](https://semver.org/).
   32-bit targets too.
 - `sevenz.Archive.err` says how an entry before the one asked for failed, where `contents` is `error.Corrupt`; an
   input that failed there is `error.ReadFailed`.
+- An encrypted 7z's key is derived once for all the folders of one salt and rounds, as 7-Zip writes them, and kept
+  until `sevenz.Archive.deinit` erases it.
 - `Limits.entries` bounds a 7z header's folders and substreams as it does its entries, and its packed streams and
   coders at eight times as many (`error.LimitExceeded`). A CRC record or a file record given twice is
   `error.Invalid`.

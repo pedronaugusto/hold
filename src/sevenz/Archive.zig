@@ -27,7 +27,8 @@ pub const Source = @import("../source.zig").Source;
 pub const Options = struct {
     limits: Limits = .{},
     diagnostic: ?*Diagnostic = null,
-    /// For AES-encrypted folders, and an encrypted header.
+    /// For AES-encrypted folders, and an encrypted header. The key derived
+    /// from it is kept until `deinit`, which erases it.
     password: ?*const aegis.SecretBytes = null,
 };
 
@@ -91,6 +92,8 @@ pack_starts: []const u64 = &.{},
 items: []Item = &.{},
 /// Private: the folder being read, while there is one.
 cursor: ?*Cursor = null,
+/// Private: the key of the AES stream opened last, for the next one.
+key: ?*aes.Key = null,
 /// Private: the reader of an entry without contents.
 empty: Io.Reader = .fixed(""),
 /// Private: the coder refused last, for the diagnostic.
@@ -146,6 +149,10 @@ pub fn deinit(a: *Archive) void {
     if (a.cursor) |c| {
         c.close();
         a.gpa.destroy(c);
+    }
+    if (a.key) |k| {
+        k.deinit();
+        a.gpa.destroy(k);
     }
     a.arena.deinit();
     a.* = undefined;
@@ -453,7 +460,6 @@ pub const Cursor = struct {
     out: *Io.Reader = undefined,
     entry: Checked = undefined,
     entry_open: bool = false,
-    key: aegis.Secret([32]u8) = .init(@splat(0)),
     encrypted: bool = false,
 
     /// A packed stream's reader.
@@ -555,10 +561,16 @@ pub const Cursor = struct {
         if (cd.id == coder.aes256) {
             const password = a.options.password orelse return error.PasswordRequired;
             const props = try aes.parseProps(cd.props);
-            try aes.deriveKey(props, password, &c.key);
+            const kept = a.key orelse blk: {
+                const k = try a.gpa.create(aes.Key);
+                k.* = .{};
+                a.key = k;
+                break :blk k;
+            };
+            const key = try kept.of(props, password);
             c.encrypted = true;
             st.decoder = .{ .aes = undefined };
-            st.decoder.aes.init(in, in_len, out_len, props, &c.key) catch return error.Invalid;
+            st.decoder.aes.init(in, in_len, out_len, props, key) catch return error.Invalid;
             return;
         }
         const decoded = codecOf(cd) catch |e| {
@@ -679,6 +691,5 @@ pub const Cursor = struct {
         c.len = 0;
         c.packs_len = 0;
         c.folder = null;
-        c.key.deinit();
     }
 };

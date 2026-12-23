@@ -96,6 +96,24 @@ test "7z: an encrypted folder wants the password" {
     }
 }
 
+test "7z: a folder opened again takes the key derived before" {
+    const gpa = std.testing.allocator;
+    var password: aegis.SecretBytes = try .init(gpa, 4);
+    defer password.deinit(gpa);
+    try password.replace("hold");
+    var archive = try hold.sevenz.Archive.open(gpa, .{ .memory = case("sevenz/7zz-aes-deflate.7z") }, .{ .password = &password });
+    defer archive.deinit();
+    const first = for (archive.entries()) |it| {
+        if (it.folder != null) break it;
+    } else unreachable; // unreachable: the case has files with contents
+    var out: [64 * 1024]u8 = undefined;
+    const got = try readAll(&archive, first, &out);
+    try std.testing.expectEqual(first.entry.size, got.len);
+    // Changed where the archive keeps it, the key no longer decrypts.
+    archive.key.?.secret.exposeMut().* = @splat(0);
+    try std.testing.expectError(error.WrongPassword, readAll(&archive, first, &out));
+}
+
 /// One copied file "a" holding "abc", its header written by hand: the
 /// fuzz target's seed.
 const hand_header = "\x01\x04\x06\x00\x01\x09\x03\x00\x07\x0b\x01\x00\x01\x01\x00\x0c\x03\x00\x08\x0a\x01\xc2\x41\x24\x35\x00\x00\x05\x01\x11\x05\x00\x61\x00\x00\x00\x00\x00";

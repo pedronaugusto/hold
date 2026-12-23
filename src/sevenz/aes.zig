@@ -9,8 +9,8 @@ const crypto = std.crypto;
 const Aes256 = crypto.core.aes.Aes256;
 const Sha256 = crypto.hash.sha2.Sha256;
 
-/// 7-Zip's own bound on the key's rounds (2^24); a header asking more is
-/// refused, so no archive can spend a caller's time on the key alone.
+/// 7-Zip's own bound on a key's rounds (2^24); a header asking more is
+/// refused.
 pub const max_cycles = 24;
 /// The cycles value that means no hashing: the salt and password are the
 /// key.
@@ -88,6 +88,42 @@ pub fn deriveKey(props: Props, password: *const aegis.SecretBytes, key: *aegis.S
     }
     h.exposeMut().final(k);
 }
+
+/// The key derived last, kept for the next stream of the same password,
+/// salt and rounds: 7-Zip gives every folder of an archive the same ones.
+pub const Key = struct {
+    secret: aegis.Secret([32]u8) = .init(@splat(0)),
+    /// Private: the SHA-256 of what `secret` was derived from.
+    from: aegis.Secret([32]u8) = .init(@splat(0)),
+    /// Private: whether `secret` holds a key.
+    derived: bool = false,
+
+    /// The key of `props` and `password`, derived unless it is the one
+    /// kept. Valid until the next call or `deinit`.
+    pub fn of(k: *Key, props: Props, password: *const aegis.SecretBytes) KeyError!*const aegis.Secret([32]u8) {
+        var h = aegis.Secret(Sha256).init(.init(.{}));
+        defer h.deinit();
+        h.exposeMut().update(&[_]u8{ props.cycles, props.salt_len });
+        h.exposeMut().update(&props.salt);
+        h.exposeMut().update(password.expose());
+        var from = aegis.Secret([32]u8).init(@splat(0));
+        defer from.deinit();
+        h.exposeMut().final(from.exposeMut());
+        if (k.derived and crypto.timing_safe.eql([32]u8, k.from.expose().*, from.expose().*)) return &k.secret;
+        k.derived = false;
+        try deriveKey(props, password, &k.secret);
+        k.from.exposeMut().* = from.expose().*;
+        k.derived = true;
+        return &k.secret;
+    }
+
+    /// Erases the key and what tells its password.
+    pub fn deinit(k: *Key) void {
+        k.secret.deinit();
+        k.from.deinit();
+        k.derived = false;
+    }
+};
 
 pub const Error = error{
     /// The stream ended inside its ciphertext.
@@ -185,6 +221,38 @@ test "props: the rounds, then salt and IV" {
     try std.testing.expectEqual(@as(u8, 0xbb), p.iv[0]);
     try std.testing.expectError(error.UnsupportedEncryption, parseProps(&.{30}));
     try std.testing.expectError(error.Invalid, parseProps(&.{ 0xc0, 0x00, 0xaa }));
+}
+
+test "a key is kept for the same password, salt and rounds, and derived for others" {
+    const gpa = std.testing.allocator;
+    var password: aegis.SecretBytes = try .init(gpa, 4);
+    defer password.deinit(gpa);
+    try password.replace("hold");
+    var key: Key = .{};
+    defer key.deinit();
+    const plain: Props = .{ .cycles = 4 };
+    _ = try key.of(plain, &password);
+    // Changed where it is kept, it is given as changed: not derived again.
+    const changed: [32]u8 = @splat(9);
+    key.secret.exposeMut().* = changed;
+    const moved: Props = .{ .cycles = 4, .iv = @splat(1) };
+    try std.testing.expectEqualSlices(u8, &changed, (try key.of(moved, &password)).expose());
+    const salted: Props = .{ .cycles = 4, .salt = @splat(1), .salt_len = 16 };
+    for ([_][]const u8{ "hold", "held" }) |p| {
+        try password.replace(p);
+        for ([_]Props{ salted, .{ .cycles = 5 }, plain }) |props| {
+            var expected = aegis.Secret([32]u8).init(@splat(0));
+            defer expected.deinit();
+            try deriveKey(props, &password, &expected);
+            try std.testing.expectEqualSlices(u8, expected.expose(), (try key.of(props, &password)).expose());
+        }
+    }
+    // The same salt and rounds under another password.
+    try password.replace("hold");
+    var expected = aegis.Secret([32]u8).init(@splat(0));
+    defer expected.deinit();
+    try deriveKey(plain, &password, &expected);
+    try std.testing.expectEqualSlices(u8, expected.expose(), (try key.of(plain, &password)).expose());
 }
 
 test "a block decrypts in CBC order and is cut to its size" {
