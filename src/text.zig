@@ -20,7 +20,7 @@ pub fn validUtf8(bytes: []const u8) bool {
 pub fn appendCp437(gpa: std.mem.Allocator, out: *std.ArrayList(u8), bytes: []const u8) std.mem.Allocator.Error!void {
     var w: std.Io.Writer.Allocating = .fromArrayList(gpa, out);
     defer out.* = w.toArrayList();
-    _ = xenoglyph.encoding.decode(.cp437, bytes, &w.writer, .{ .bom = .none }) catch |e| return switch (e) {
+    _ = xenoglyph.encoding.decode(&w.writer, .cp437, bytes, .{ .bom = .none }) catch |e| return switch (e) {
         error.WriteFailed => error.OutOfMemory,
         error.Malformed => unreachable, // replacement mode writes U+FFFD for a malformed sequence and goes on, and code page 437 has none
     };
