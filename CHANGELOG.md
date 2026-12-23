@@ -60,6 +60,9 @@ follow [Semantic Versioning](https://semver.org/).
   32-bit targets too.
 - `sevenz.Archive.err` says how an entry before the one asked for failed, where `contents` is `error.Corrupt`; an
   input that failed there is `error.ReadFailed`.
+- `Limits.entries` bounds a 7z header's folders and substreams as it does its entries, and its packed streams and
+  coders at eight times as many (`error.LimitExceeded`). A CRC record or a file record given twice is
+  `error.Invalid`.
 
 ## [0.2.3] - 2026-12-20
 

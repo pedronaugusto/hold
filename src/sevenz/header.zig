@@ -145,7 +145,8 @@ pub const Error = error{
     Invalid,
     /// Additional streams or external data, which no writer produces.
     Unsupported,
-    /// More entries than `Limits.entries`.
+    /// More entries, folders or substreams than `Limits.entries`, or more
+    /// packed streams or coders than `streams_per_entry` times as many.
     LimitExceeded,
     OutOfMemory,
 };
@@ -153,6 +154,10 @@ pub const Error = error{
 /// 7-Zip's own bounds on a folder: coders and their streams.
 const max_coders = 64;
 const max_streams = 64;
+/// The packed streams, and the coders, an entry's own folder may take where
+/// `Limits.entries` is reached: BCJ2 over three compressed streams, each
+/// of the four packed ones encrypted, is eight coders.
+const streams_per_entry = 8;
 
 /// The header's bytes, read in order. `at` is where a refusal was.
 pub const Parser = struct {
@@ -160,6 +165,15 @@ pub const Parser = struct {
     bytes: []const u8,
     at: usize = 0,
     limits: Limits,
+    /// Every folder's coders so far, and their out-streams.
+    coders: u64 = 0,
+    outs: u64 = 0,
+
+    /// Holds `n` things of the header, `each` to an entry, to the bound on
+    /// entries: a header takes a byte or less for what is kept in many.
+    fn within(p: *const Parser, n: u64, each: u64) Error!void {
+        if (Limits.overEntries(p.limits.entries, n / each)) return error.LimitExceeded;
+    }
 
     pub fn byte(p: *Parser) Error!u8 {
         if (p.at >= p.bytes.len) return error.Invalid;
@@ -269,6 +283,7 @@ pub const Parser = struct {
     fn packInfo(p: *Parser, s: *Streams) Error!void {
         s.pack_pos = try p.number();
         const n = try p.count(8);
+        try p.within(n, streams_per_entry);
         const sizes = try p.arena.alloc(u64, n);
         @memset(sizes, 0);
         var t = try p.number();
@@ -287,6 +302,7 @@ pub const Parser = struct {
     fn unpackInfo(p: *Parser, s: *Streams) Error!void {
         try p.expect(id.folder);
         const n = try p.count(8);
+        try p.within(n, 1);
         if (try p.byte() != 0) return error.Unsupported;
         const folders = try p.arena.alloc(Folder, n);
         var pack: u64 = 0;
@@ -294,6 +310,7 @@ pub const Parser = struct {
             f.* = try p.folder();
             f.first_pack = std.math.cast(u32, pack) orelse return error.Invalid;
             pack += f.packed_ins.len;
+            if (pack > s.pack_sizes.len) return error.Invalid;
         }
         if (pack != s.pack_sizes.len) return error.Invalid;
         try p.expect(id.coders_unpack_size);
@@ -319,6 +336,8 @@ pub const Parser = struct {
     fn folder(p: *Parser) Error!Folder {
         const n = try p.number();
         if (n == 0 or n > max_coders) return error.Invalid;
+        p.coders += n;
+        try p.within(p.coders, streams_per_entry);
         const coders = try p.arena.alloc(Coder, @intCast(n));
         var ins: u32 = 0;
         var outs: u32 = 0;
@@ -343,6 +362,8 @@ pub const Parser = struct {
             outs += c.outs;
         }
         if (outs == 0 or ins < outs - 1) return error.Invalid;
+        p.outs += outs;
+        try p.within(p.outs, streams_per_entry);
         const binds = try p.arena.alloc(Bind, outs - 1);
         for (binds) |*b| {
             const i = try p.number();
@@ -406,7 +427,7 @@ pub const Parser = struct {
                 if (n > 1 and n - 1 > p.bytes.len - p.at) return error.Invalid;
                 f.streams = @intCast(n);
                 total += n;
-                if (total > p.bytes.len + s.folders.len) return error.Invalid;
+                try p.within(total, 1);
             }
             t = try p.number();
         }
@@ -437,11 +458,14 @@ pub const Parser = struct {
                 crcs[f.first_stream] = f.crc;
             } else unknown += f.streams;
         }
+        var crcs_given = false;
         while (t != id.end) : (t = try p.number()) {
             if (t != id.crc) {
                 try p.skipData();
                 continue;
             }
+            if (crcs_given) return error.Invalid;
+            crcs_given = true;
             const given = try p.digests(unknown);
             var k: usize = 0;
             for (s.folders) |*f| {
@@ -508,9 +532,17 @@ pub const Parser = struct {
         var empty: usize = 0;
         var empty_files: ?[]bool = null;
         var anti: ?[]bool = null;
+        // The records met, from `empty_stream` to `attributes`: each is
+        // allocated for once.
+        var met: std.StaticBitSet(id.attributes - id.empty_stream + 1) = .empty;
         while (true) {
             const t = try p.number();
             if (t == id.end) break;
+            if (t >= id.empty_stream and t <= id.attributes) {
+                const place: usize = @intCast(t - id.empty_stream);
+                if (met.isSet(place)) return error.Invalid;
+                met.set(place);
+            }
             const len = try p.number();
             var sub: Parser = .{ .arena = p.arena, .bytes = try p.take(len), .limits = p.limits };
             const base = p.at - sub.bytes.len;

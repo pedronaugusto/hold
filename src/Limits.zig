@@ -16,7 +16,8 @@ header: Bytes = .literal("1MiB"),
 /// A zip central directory or a 7z header, held whole while the archive
 /// is open.
 directory: Bytes = .literal("256MiB"),
-/// Entries in one archive.
+/// Entries in one archive; a 7z header's folders and substreams too, and
+/// eight times as many packed streams and coders.
 entries: Entries = .fromRaw(1 << 20),
 /// An entry whose size is not declared before its contents (a zip entry
 /// streamed with a data descriptor): its contents stop here.

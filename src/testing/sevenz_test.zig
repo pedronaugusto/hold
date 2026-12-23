@@ -100,20 +100,27 @@ test "7z: an encrypted folder wants the password" {
 /// fuzz target's seed.
 const hand_header = "\x01\x04\x06\x00\x01\x09\x03\x00\x07\x0b\x01\x00\x01\x01\x00\x0c\x03\x00\x08\x0a\x01\xc2\x41\x24\x35\x00\x00\x05\x01\x11\x05\x00\x61\x00\x00\x00\x00\x00";
 
-test "7z: a header written by hand reads" {
-    const gpa = std.testing.allocator;
+/// A 7z of `contents`, its packed streams one after another, then `header`.
+fn sevenzOf(gpa: std.mem.Allocator, contents: []const u8, header: []const u8) ![]u8 {
     const crc32 = @import("warp").crc32;
-    var bytes: [32 + 3 + hand_header.len]u8 = undefined;
+    const bytes = try gpa.alloc(u8, 32 + contents.len + header.len);
     @memcpy(bytes[0..6], "7z\xbc\xaf\x27\x1c");
     bytes[6] = 0;
     bytes[7] = 4;
-    std.mem.writeInt(u64, bytes[12..20], 3, .little);
-    std.mem.writeInt(u64, bytes[20..28], hand_header.len, .little);
-    std.mem.writeInt(u32, bytes[28..32], crc32(0, hand_header), .little);
+    std.mem.writeInt(u64, bytes[12..20], contents.len, .little);
+    std.mem.writeInt(u64, bytes[20..28], header.len, .little);
+    std.mem.writeInt(u32, bytes[28..32], crc32(0, header), .little);
     std.mem.writeInt(u32, bytes[8..12], crc32(0, bytes[12..32]), .little);
-    @memcpy(bytes[32..35], "abc");
-    @memcpy(bytes[35..], hand_header);
-    var archive = try hold.sevenz.Archive.open(gpa, .{ .memory = &bytes }, .{});
+    @memcpy(bytes[32..][0..contents.len], contents);
+    @memcpy(bytes[32 + contents.len ..], header);
+    return bytes;
+}
+
+test "7z: a header written by hand reads" {
+    const gpa = std.testing.allocator;
+    const bytes = try sevenzOf(gpa, "abc", hand_header);
+    defer gpa.free(bytes);
+    var archive = try hold.sevenz.Archive.open(gpa, .{ .memory = bytes }, .{});
     defer archive.deinit();
     try std.testing.expectEqual(@as(usize, 1), archive.entries().len);
     const item = archive.entries()[0];
@@ -177,4 +184,52 @@ test "7z: an entry past others that fail to decode is Corrupt, and err says how 
     try std.testing.expectError(error.Corrupt, archive.contents(last.?, &.{}));
     try std.testing.expectEqual(hold.Diagnostic.Reason.codec, diagnostic.reason);
     try std.testing.expectEqual(@as(?hold.sevenz.Archive.Error, error.WrongPassword), archive.err());
+}
+
+/// Opens the 7z of `contents` and `header`, at most `entries` allowed.
+fn openHand(contents: []const u8, header: []const u8, entries: u64) !void {
+    const gpa = std.testing.allocator;
+    const bytes = try sevenzOf(gpa, contents, header);
+    defer gpa.free(bytes);
+    var archive = try hold.sevenz.Archive.open(gpa, .{ .memory = bytes }, .{ .limits = .{ .entries = .fromRaw(entries) } });
+    archive.deinit();
+}
+
+test "7z: a header's folders, substreams, packed streams and coders are held to the bound on entries" {
+    // Five folders of a copied byte each, and no files.
+    const copy = "\x01\x01\x00";
+    const folders = "\x01\x04\x06\x00\x05\x09\x01\x01\x01\x01\x01\x00\x07\x0b\x05\x00" ++ copy ++ copy ++ copy ++ copy ++ copy ++ "\x0c\x01\x01\x01\x01\x01\x00\x00\x00";
+    try openHand("abcde", folders, 5);
+    try std.testing.expectError(error.LimitExceeded, openHand("abcde", folders, 4));
+    // One folder of five substreams.
+    const substreams = "\x01\x04\x06\x00\x01\x09\x05\x00\x07\x0b\x01\x00" ++ copy ++ "\x0c\x05\x00\x08\x0d\x05\x09\x01\x01\x01\x01\x00\x00\x00";
+    try openHand("abcde", substreams, 5);
+    try std.testing.expectError(error.LimitExceeded, openHand("abcde", substreams, 4));
+    // Two folders of twenty copies in a chain, eight coders to an entry.
+    const chain = comptime blk: {
+        var f: []const u8 = "\x14";
+        for (0..20) |_| f = f ++ "\x01\x00";
+        for (0..19) |k| f = f ++ &[_]u8{ k, k + 1 };
+        break :blk f;
+    };
+    const ones: [40]u8 = @splat(1);
+    const coders = "\x01\x04\x06\x00\x02\x09\x01\x01\x00\x07\x0b\x02\x00" ++ chain ++ chain ++ "\x0c" ++ ones ++ "\x00\x00\x00";
+    try openHand("ab", coders, 5);
+    try std.testing.expectError(error.LimitExceeded, openHand("ab", coders, 4));
+    // Forty packed streams, refused before their sizes are read.
+    try std.testing.expectError(error.LimitExceeded, openHand("", "\x01\x04\x06\x00\x28\x09" ++ ones, 4));
+}
+
+test "7z: a header record given twice is refused, but for those passed over" {
+    // `hand_header`, its records apart.
+    const streams = "\x01\x04\x06\x00\x01\x09\x03\x00\x07\x0b\x01\x00\x01\x01\x00\x0c\x03\x00\x08";
+    const crc = "\x0a\x01\xc2\x41\x24\x35";
+    const files = "\x00\x00\x05\x01";
+    const name = "\x11\x05\x00\x61\x00\x00\x00";
+    const attributes = "\x15\x06\x01\x00\x20\x00\x00\x00";
+    const dummy = "\x19\x01\x00";
+    try openHand("abc", streams ++ crc ++ files ++ name ++ attributes ++ dummy ++ dummy ++ "\x00\x00", 1);
+    try std.testing.expectError(error.Invalid, openHand("abc", streams ++ crc ++ crc ++ files ++ name ++ "\x00\x00", 1));
+    try std.testing.expectError(error.Invalid, openHand("abc", streams ++ crc ++ files ++ name ++ name ++ "\x00\x00", 1));
+    try std.testing.expectError(error.Invalid, openHand("abc", streams ++ crc ++ files ++ name ++ attributes ++ attributes ++ "\x00\x00", 1));
 }
