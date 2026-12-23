@@ -19,6 +19,7 @@ const pax = @import("pax.zig");
 const Entry = @import("../Entry.zig");
 const Limits = @import("../Limits.zig");
 const Diagnostic = @import("../Diagnostic.zig");
+const Bounded = @import("../Bounded.zig");
 
 pub const Options = struct {
     limits: Limits = .{},
@@ -344,7 +345,7 @@ fn padding(size: u64) u64 {
 }
 
 fn skipInput(r: *Reader, n: u64) NextError!void {
-    r.input.discardAll64(n) catch |e| switch (e) {
+    Bounded.skip(r.input, n) catch |e| switch (e) {
         error.EndOfStream => return r.fail(r.offset, .truncated, error.Truncated),
         error.ReadFailed => return error.ReadFailed,
     };

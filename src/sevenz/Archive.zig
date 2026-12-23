@@ -627,9 +627,9 @@ pub const Cursor = struct {
     fn skipTo(c: *Cursor, s: *const header.Streams, f: *const header.Folder, k: u32) Io.Reader.Error!void {
         if (c.entry_open) {
             c.entry_open = false;
-            try c.out.discardAll64(c.entry.left);
+            try Bounded.skip(c.out, c.entry.left);
         }
-        while (c.next < k) : (c.next += 1) try c.out.discardAll64(s.stream_sizes[f.first_stream + c.next]);
+        while (c.next < k) : (c.next += 1) try Bounded.skip(c.out, s.stream_sizes[f.first_stream + c.next]);
     }
 
     /// What failed behind a `ReadFailed` of `top`, a reader over `out`;

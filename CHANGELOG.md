@@ -56,6 +56,8 @@ follow [Semantic Versioning](https://semver.org/).
   `.any_unsafe` too one longer than the longest path (`name.max_len`).
 - On Windows an entry's time outside what a FILETIME holds is set as the nearest one it does.
 - A directory an archive names more than once is given its last entry's permissions and time.
+- A tar entry or a 7z substream of any declared length is passed over from any place in the reader's buffer, on
+  32-bit targets too.
 
 ## [0.2.3] - 2026-12-20
 

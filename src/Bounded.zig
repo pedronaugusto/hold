@@ -47,6 +47,17 @@ fn discard(io_r: *Io.Reader, limit: Io.Limit) Io.Reader.Error!usize {
     return n;
 }
 
+/// Passes over `n` bytes of `r`, however many an archive declares: std's
+/// `discardAll64` adds up to a whole usize to its place in the buffer.
+pub fn skip(r: *Io.Reader, n: u64) Io.Reader.Error!void {
+    var rest = n;
+    while (rest != 0) {
+        const piece = @min(rest, 1 << 30);
+        try r.discardAll(piece);
+        rest -= piece;
+    }
+}
+
 fn truncated(b: *Bounded) error{ReadFailed} {
     b.failure = error.Truncated;
     return error.ReadFailed;
@@ -59,4 +70,13 @@ test "an archive ending early is truncated, not short" {
     var w: Io.Writer = .fixed(&buf);
     try std.testing.expectError(error.ReadFailed, b.interface.streamRemaining(&w));
     try std.testing.expectEqual(@as(?Error, error.Truncated), b.failure);
+}
+
+test "a skip from inside the buffer takes any length" {
+    for ([_]u64{ std.math.maxInt(u32), std.math.maxInt(u64) }) |n| {
+        var in: Io.Reader = .fixed("abcdef");
+        try skip(&in, 2);
+        try std.testing.expectEqualStrings("cd", try in.take(2));
+        try std.testing.expectError(error.EndOfStream, skip(&in, n));
+    }
 }
