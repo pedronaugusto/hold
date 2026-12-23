@@ -256,12 +256,18 @@ pub const Contents = struct {
                 readAll(in, &first) catch |e| return c.short(e);
                 crc = std.mem.readInt(u32, &first, .little);
             }
+            // Two sizes, the compressed first, of eight bytes each where the
+            // header has a ZIP64 field, or where one of them needs them: a
+            // writer that learns so only at the entry's end has no field to
+            // say it in. Four-byte sizes name the contents' size counted.
             var sizes: [16]u8 = undefined;
-            const width: usize = if (c.zip64) 8 else 4;
-            readAll(in, sizes[0 .. 2 * width]) catch |e| return c.short(e);
-            const size = if (c.zip64) std.mem.readInt(u64, sizes[8..16], .little) else std.mem.readInt(u32, sizes[4..8], .little);
+            readAll(in, sizes[0..8]) catch |e| return c.short(e);
             c.expected_crc = crc;
-            c.expected_size = size;
+            c.expected_size = std.mem.readInt(u32, sizes[4..8], .little);
+            if (c.zip64 or c.size != c.expected_size) {
+                readAll(in, sizes[8..16]) catch |e| return c.short(e);
+                c.expected_size = std.mem.readInt(u64, sizes[8..16], .little);
+            }
         }
         if (c.size != c.expected_size) return c.fail(error.SizeMismatch);
         if (c.crc.final() != c.expected_crc) return c.fail(error.CrcMismatch);

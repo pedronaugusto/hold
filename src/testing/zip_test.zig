@@ -373,3 +373,36 @@ test "an entry that may take no ZIP64 field is refused where its offset needs on
     zw.offset = 0xfffffffe;
     try zw.add(.{ .entry = .{ .name = "a" }, .zip64 = .never }, "data");
 }
+
+test "a data descriptor of eight-byte sizes reads without a ZIP64 field in the local header" {
+    // What a writer leaves that learns only at the entry's end that a size
+    // needs ZIP64; past 4 GiB of contents, `zip.Writer` too.
+    const gpa = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    const w = try zw.begin(.{ .entry = .{ .name = "a" } });
+    try w.writeAll("contents");
+    try zw.end();
+    const next_at = out.written().len;
+    try zw.add(.{ .entry = .{ .name = "b" } }, "data");
+    try zw.finish("");
+    const bytes = out.written();
+    // Signature, CRC-32, and two sizes of four bytes, each made eight.
+    const sizes = bytes[next_at - 8 ..][0..8];
+    var wide: std.Io.Writer.Allocating = .init(gpa);
+    defer wide.deinit();
+    try wide.writer.writeAll(bytes[0 .. next_at - 8]);
+    for ([_][]const u8{ sizes[0..4], &.{ 0, 0, 0, 0 }, sizes[4..8], &.{ 0, 0, 0, 0 } }) |part| try wide.writer.writeAll(part);
+    try wide.writer.writeAll(bytes[next_at..]);
+
+    var in: std.Io.Reader = .fixed(wide.written());
+    var st: hold.zip.Stream = .init(gpa, &in, &.{}, .{});
+    defer st.deinit();
+    try std.testing.expectEqualStrings("a", (try st.next()).?.entry.name);
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("contents", buf[0..try st.contents().readSliceShort(&buf)]);
+    try std.testing.expectEqualStrings("b", (try st.next()).?.entry.name);
+    try std.testing.expectEqual(null, try st.next());
+}

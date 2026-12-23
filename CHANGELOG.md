@@ -28,6 +28,8 @@ follow [Semantic Versioning](https://semver.org/).
   archive goes on with the next entry.
 - `zip.Writer` refuses an entry whose `zip64` is `.never` where its offset in the archive needs ZIP64
   (`error.TooLarge`), before writing any of it.
+- `zip.Stream` reads a data descriptor with ZIP64's eight-byte sizes after a local header without a ZIP64 field: an
+  entry streamed past 4 GiB, as `zip.Writer` writes one by default.
 
 ## [0.2.3] - 2026-12-20
 
