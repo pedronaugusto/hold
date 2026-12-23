@@ -289,6 +289,36 @@ test "the total bound stops an extraction at its limit" {
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(std.testing.io, "big", .{}));
 }
 
+test "the names and link targets an extraction keeps are held to the bound on a directory" {
+    const gpa = std.testing.allocator;
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "d/", .kind = .directory } },
+        .{ .entry = .{ .name = "d/f" }, .contents = "data" },
+        .{ .entry = .{ .name = "l", .kind = .symlink, .link = "d/f" } },
+        .{ .entry = .{ .name = "h", .kind = .hardlink, .link = "d/f" } },
+    });
+    defer gpa.free(archive);
+    // `d`, `d/f`, then each link's name and target, each once.
+    const kept = 1 + 3 + 4 + 4;
+    for ([_]u64{ kept, kept - 1 }) |bound| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        if (!try linksAllowed(tmp.dir)) return error.SkipZigTest;
+        var in: std.Io.Reader = .fixed(archive);
+        var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{ .limits = .{ .directory = .fromRaw(bound) } });
+        defer tr.deinit();
+        var diagnostic: hold.Diagnostic = .{};
+        const result = hold.extract(std.testing.io, gpa, tmp.dir, .{ .tar = &tr }, .{ .level = .data, .diagnostic = &diagnostic });
+        if (bound == kept) {
+            try std.testing.expectEqual(@as(u64, 2), (try result).links);
+            continue;
+        }
+        try std.testing.expectError(error.LimitExceeded, result);
+        try std.testing.expectEqual(@as(u64, 3), diagnostic.entry);
+        try std.testing.expectEqual(hold.Diagnostic.Reason.directory_limit, diagnostic.reason);
+    }
+}
+
 test "a zip extracts through its central directory" {
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});

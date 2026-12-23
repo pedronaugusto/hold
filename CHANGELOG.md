@@ -67,6 +67,8 @@ follow [Semantic Versioning](https://semver.org/).
   until `sevenz.Archive.deinit` erases it.
 - Deriving an encrypted 7z's key, 2^24 rounds at most, ends at a cancel: `sevenz.Archive.open` and `contents` return
   `error.Canceled`, and so does `extract`.
+- `Limits.directory` bounds the names and link targets an extraction keeps until it ends, all entries together
+  (`error.LimitExceeded`, `directory_limit` on the `Diagnostic`). A file's name is kept once.
 - `Limits.entries` bounds a 7z header's folders and substreams as it does its entries, and its packed streams and
   coders at eight times as many (`error.LimitExceeded`). A CRC record or a file record given twice is
   `error.Invalid`.

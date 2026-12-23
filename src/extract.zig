@@ -28,6 +28,13 @@ pub const Source = union(enum) {
     zip_stream: *ZipStream,
     /// Its password, for AES folders, is the archive's own (`open`'s).
     sevenz: *SevenzArchive,
+
+    /// The limits the archive was opened with.
+    fn limits(s: Source) Limits {
+        return switch (s) {
+            inline else => |a| a.options.limits,
+        };
+    }
 };
 
 pub const Options = struct {
@@ -112,7 +119,8 @@ pub const Error = error{
     ThroughLink,
     /// A device, a FIFO or an `other` entry under `.refuse`.
     Special,
-    /// More bytes than `Options.total`.
+    /// More bytes than `Options.total`, names and link targets past the
+    /// archive's `Limits.directory`, or another of its limits.
     LimitExceeded,
     /// The archive is malformed, truncated, or an entry's contents fail
     /// their CRC, size or MAC check; `Diagnostic` says which.
@@ -147,7 +155,7 @@ pub fn extract(io: Io, gpa: Allocator, dir: Io.Dir, source: Source, options: Opt
     const publish = try gpa.create(Publish);
     defer gpa.destroy(publish);
     publish.* = .{ .batch = .init(&publish.slots) };
-    var x: Extraction = .{ .io = io, .gpa = gpa, .root = .of(dir), .options = options, .walk = .{ .source = source }, .publish = publish };
+    var x: Extraction = .{ .io = io, .gpa = gpa, .root = .of(dir), .options = options, .walk = .{ .source = source }, .directory = source.limits().directory, .publish = publish };
     defer x.deinit();
     while (try x.walk.next(io, gpa, options)) |item| {
         x.entry = x.walk.index;
@@ -186,8 +194,12 @@ const Extraction = struct {
     entry: u64 = 0,
     publish: *Publish,
     summary: Summary = .{},
-    /// The deferred work's strings.
+    /// The names and link targets kept until the extraction ends: the files
+    /// hard links may name, and the deferred work's.
     arena: std.heap.ArenaAllocator.State = .{},
+    /// The bytes in `arena`, and the most there may be.
+    kept: u64 = 0,
+    directory: Limits.Bytes,
     /// Files this extraction wrote, which hard links may name, each with
     /// the identity of the file written there: a hard link is made only to
     /// that file, found under its name when the link is made.
@@ -233,7 +245,11 @@ const Extraction = struct {
         x.arena.promote(x.gpa).deinit();
     }
 
-    fn dupe(x: *Extraction, s: []const u8) Allocator.Error![]const u8 {
+    /// A copy of a name or a link's target, kept until the extraction ends
+    /// and counted against `Limits.directory`.
+    fn keep(x: *Extraction, s: []const u8) error{ LimitExceeded, OutOfMemory }![]const u8 {
+        if (s.len > Limits.left(x.directory, x.kept)) return x.fail(.directory_limit, error.LimitExceeded);
+        x.kept += s.len;
         var arena = x.arena.promote(x.gpa);
         defer x.arena = arena.state;
         return arena.allocator().dupe(u8, s);
@@ -259,7 +275,7 @@ const Extraction = struct {
         switch (e.kind) {
             .directory => {
                 _ = try x.dirOf(path, true);
-                try x.dirs.append(x.gpa, .{ .path = try x.dupe(path), .mode = e.mode, .mtime = e.mtime, .entry = x.entry });
+                try x.dirs.append(x.gpa, .{ .path = try x.keep(path), .mode = e.mode, .mtime = e.mtime, .entry = x.entry });
                 x.summary.directories += 1;
             },
             .file => try x.file(path, e, item.contents.?),
@@ -269,13 +285,13 @@ const Extraction = struct {
                 // Before the target is kept until the links are made.
                 if (target.len > name_.max_len) return x.fail(.unsafe_link, error.UnsafeLink);
                 if (x.options.links == .contained) name_.checkLink(path, target) catch return x.fail(.unsafe_link, error.UnsafeLink);
-                try x.symlinks.append(x.gpa, .{ .path = try x.dupe(path), .target = try x.dupe(target), .entry = x.entry });
+                try x.symlinks.append(x.gpa, .{ .path = try x.keep(path), .target = try x.keep(target), .entry = x.entry });
             },
             .hardlink => {
                 if (x.options.links == .refuse) return x.fail(.unsafe_link, error.UnsafeLink);
                 var target_buffer: [name_.max_len]u8 = undefined;
                 const target = (name_.check(e.link, &target_buffer) catch return x.fail(.unsafe_link, error.UnsafeLink)) orelse return x.fail(.unsafe_link, error.UnsafeLink);
-                try x.hardlinks.append(x.gpa, .{ .path = try x.dupe(path), .target = try x.dupe(target), .entry = x.entry });
+                try x.hardlinks.append(x.gpa, .{ .path = try x.keep(path), .target = try x.keep(target), .entry = x.entry });
             },
             .character_device, .block_device, .fifo, .other => switch (x.options.specials) {
                 .refuse => return x.fail(.special, error.Special),
@@ -294,7 +310,8 @@ const Extraction = struct {
         try x.room();
         const p = x.publish;
         // The batch borrows the name until it commits.
-        const base = try x.dupe(split.base);
+        const kept = try x.keep(path);
+        const base = splitPath(kept).base;
         const pending = &p.pendings[p.pending_count];
         var create: airlock.CreateOptions = .{ .mode = .{ .exact = permissions(x.fileMode(e.mode)) } };
         if (x.options.place == .in_place) create.temp = .in_place;
@@ -332,7 +349,7 @@ const Extraction = struct {
         in_batch = true;
         p.pending_count += 1;
         x.added(x.entry);
-        try x.written.put(x.gpa, try x.dupe(path), id);
+        try x.written.put(x.gpa, kept, id);
         x.summary.files += 1;
     }
 
@@ -354,10 +371,9 @@ const Extraction = struct {
         if (x.options.level == .none) return;
         if (x.publish.last_dir) |last| if (std.mem.eql(u8, last, path)) return;
         try x.room();
-        const owned = try x.dupe(if (path.len == 0) "." else path);
-        x.publish.batch.addDirPath(x.root.get(), owned); // `room` made space
+        x.publish.batch.addDirPath(x.root.get(), if (path.len == 0) "." else path); // `room` made space
         x.added(entry);
-        x.publish.last_dir = owned;
+        x.publish.last_dir = path;
     }
 
     /// Makes the batch durable at the level: renames its pendings in
@@ -516,8 +532,10 @@ const Extraction = struct {
                         error.PathAlreadyExists => {},
                         else => |other| return other,
                     };
-                    // The directory it was made in gained a name.
-                    try x.touch(if (pos == 0) "" else path[0 .. pos - 1], x.entry);
+                    // The directory it was made in gained a name: the root,
+                    // or one opened, whose path stays until it is closed,
+                    // after the batch.
+                    try x.touch(if (pos == 0) "" else x.opened.getKey(path[0 .. pos - 1]).?, x.entry);
                     break :blk x.openReal(d, part) catch |again| return x.through(again);
                 },
                 else => |other| return x.through(other),

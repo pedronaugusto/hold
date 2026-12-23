@@ -14,7 +14,8 @@ const EntriesTag = struct {};
 /// as contents.
 header: Bytes = .literal("1MiB"),
 /// A zip central directory or a 7z header, held whole while the archive
-/// is open.
+/// is open; and, of any format, the names and link targets an extraction
+/// keeps until it ends.
 directory: Bytes = .literal("256MiB"),
 /// Entries in one archive; a 7z header's folders and substreams too, and
 /// eight times as many packed streams and coders.
