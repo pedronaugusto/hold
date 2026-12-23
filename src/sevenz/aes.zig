@@ -17,6 +17,8 @@ pub const max_cycles = 24;
 const raw_cycles = 0x3f;
 /// The longest password, in bytes of UTF-8.
 pub const max_password = 1024;
+/// The rounds between two checks for a cancel: at most 9 MiB hashed.
+const cancel_rounds = 1 << 12;
 
 pub const Props = struct {
     cycles: u6,
@@ -54,11 +56,13 @@ pub fn parseProps(props: []const u8) PropsError!Props {
 pub const KeyError = error{
     /// A password that is not UTF-8, or longer than `max_password` bytes.
     UnsupportedEncryption,
+    /// Canceled between two rounds.
+    Canceled,
 };
 
 /// The key, into `key`: SHA-256 over 2^cycles rounds of salt, password
-/// and counter.
-pub fn deriveKey(props: Props, password: *const aegis.SecretBytes, key: *aegis.Secret([32]u8)) KeyError!void {
+/// and counter, a cancel through `io` ending them early.
+pub fn deriveKey(io: Io, props: Props, password: *const aegis.SecretBytes, key: *aegis.Secret([32]u8)) KeyError!void {
     // UTF-8 never takes fewer bytes than UTF-16 units, so these fit.
     if (password.expose().len > max_password) return error.UnsupportedEncryption;
     var units = aegis.Secret([max_password]u16).init(undefined);
@@ -80,6 +84,7 @@ pub fn deriveKey(props: Props, password: *const aegis.SecretBytes, key: *aegis.S
     var round: u64 = 0;
     const rounds = @as(u64, 1) << props.cycles;
     while (round < rounds) : (round += 1) {
+        if (round % cancel_rounds == 0) try io.checkCancel();
         h.exposeMut().update(salt);
         h.exposeMut().update(pw);
         var counter: [8]u8 = undefined;
@@ -100,7 +105,7 @@ pub const Key = struct {
 
     /// The key of `props` and `password`, derived unless it is the one
     /// kept. Valid until the next call or `deinit`.
-    pub fn of(k: *Key, props: Props, password: *const aegis.SecretBytes) KeyError!*const aegis.Secret([32]u8) {
+    pub fn of(k: *Key, io: Io, props: Props, password: *const aegis.SecretBytes) KeyError!*const aegis.Secret([32]u8) {
         var h = aegis.Secret(Sha256).init(.init(.{}));
         defer h.deinit();
         h.exposeMut().update(&[_]u8{ props.cycles, props.salt_len });
@@ -111,7 +116,7 @@ pub const Key = struct {
         h.exposeMut().final(from.exposeMut());
         if (k.derived and crypto.timing_safe.eql([32]u8, k.from.expose().*, from.expose().*)) return &k.secret;
         k.derived = false;
-        try deriveKey(props, password, &k.secret);
+        try deriveKey(io, props, password, &k.secret);
         k.from.exposeMut().* = from.expose().*;
         k.derived = true;
         return &k.secret;
@@ -225,34 +230,35 @@ test "props: the rounds, then salt and IV" {
 
 test "a key is kept for the same password, salt and rounds, and derived for others" {
     const gpa = std.testing.allocator;
+    const io = std.testing.io;
     var password: aegis.SecretBytes = try .init(gpa, 4);
     defer password.deinit(gpa);
     try password.replace("hold");
     var key: Key = .{};
     defer key.deinit();
     const plain: Props = .{ .cycles = 4 };
-    _ = try key.of(plain, &password);
+    _ = try key.of(io, plain, &password);
     // Changed where it is kept, it is given as changed: not derived again.
     const changed: [32]u8 = @splat(9);
     key.secret.exposeMut().* = changed;
     const moved: Props = .{ .cycles = 4, .iv = @splat(1) };
-    try std.testing.expectEqualSlices(u8, &changed, (try key.of(moved, &password)).expose());
+    try std.testing.expectEqualSlices(u8, &changed, (try key.of(io, moved, &password)).expose());
     const salted: Props = .{ .cycles = 4, .salt = @splat(1), .salt_len = 16 };
     for ([_][]const u8{ "hold", "held" }) |p| {
         try password.replace(p);
         for ([_]Props{ salted, .{ .cycles = 5 }, plain }) |props| {
             var expected = aegis.Secret([32]u8).init(@splat(0));
             defer expected.deinit();
-            try deriveKey(props, &password, &expected);
-            try std.testing.expectEqualSlices(u8, expected.expose(), (try key.of(props, &password)).expose());
+            try deriveKey(io, props, &password, &expected);
+            try std.testing.expectEqualSlices(u8, expected.expose(), (try key.of(io, props, &password)).expose());
         }
     }
     // The same salt and rounds under another password.
     try password.replace("hold");
     var expected = aegis.Secret([32]u8).init(@splat(0));
     defer expected.deinit();
-    try deriveKey(plain, &password, &expected);
-    try std.testing.expectEqualSlices(u8, expected.expose(), (try key.of(plain, &password)).expose());
+    try deriveKey(io, plain, &password, &expected);
+    try std.testing.expectEqualSlices(u8, expected.expose(), (try key.of(io, plain, &password)).expose());
 }
 
 test "a block decrypts in CBC order and is cut to its size" {

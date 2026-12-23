@@ -81,6 +81,8 @@ pub const Item = struct {
     encrypted: bool = false,
 };
 
+/// Private: asked for a cancel while a key is derived.
+io: Io,
 gpa: Allocator,
 source: Source,
 options: Options,
@@ -114,14 +116,18 @@ pub const OpenError = error{
     /// The header or the entries past `Options.limits`.
     LimitExceeded,
     Truncated,
-    /// A read of an encoded header's packed stream was canceled.
+    /// A read of an encoded header's packed stream was canceled, or the
+    /// derivation of its key.
     Canceled,
     ReadFailed,
     OutOfMemory,
 };
 
-pub fn open(gpa: Allocator, source: Source, options: Options) OpenError!Archive {
-    var a: Archive = .{ .gpa = gpa, .source = source, .options = options, .arena = .init(gpa) };
+/// Opens the archive `source` holds. `io` is kept until `deinit`: deriving
+/// the key of an encrypted header or folder, long by design, is canceled
+/// through it.
+pub fn open(io: Io, gpa: Allocator, source: Source, options: Options) OpenError!Archive {
+    var a: Archive = .{ .io = io, .gpa = gpa, .source = source, .options = options, .arena = .init(gpa) };
     errdefer a.deinit();
     const size = try source.size();
     var start_bytes: [header.start_len]u8 = undefined;
@@ -357,7 +363,8 @@ pub const ContentsError = error{
     /// `err()` says how.
     Corrupt,
     Truncated,
-    /// A read of the folder's packed streams was canceled.
+    /// A read of the folder's packed streams was canceled, or the
+    /// derivation of its key.
     Canceled,
     ReadFailed,
     OutOfMemory,
@@ -567,7 +574,7 @@ pub const Cursor = struct {
                 a.key = k;
                 break :blk k;
             };
-            const key = try kept.of(props, password);
+            const key = try kept.of(a.io, props, password);
             c.encrypted = true;
             st.decoder = .{ .aes = undefined };
             st.decoder.aes.init(in, in_len, out_len, props, key) catch return error.Invalid;

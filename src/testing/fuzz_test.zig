@@ -148,7 +148,7 @@ fn sevenzArchive(_: void, smith: *std.testing.Smith) !void {
     std.mem.writeInt(u32, start[28..32], @import("warp").crc32(0, rest[rest.len - header_len ..]), .little);
     std.mem.writeInt(u32, start[8..12], @import("warp").crc32(0, start[12..32]), .little);
     @memcpy(archive_bytes[32..][0..rest.len], rest);
-    var archive = hold.sevenz.Archive.open(gpa, .{ .memory = archive_bytes[0 .. 32 + rest.len] }, .{ .limits = .{ .window = .fromRaw(1 << 20) } }) catch |e| switch (e) {
+    var archive = hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = archive_bytes[0 .. 32 + rest.len] }, .{ .limits = .{ .window = .fromRaw(1 << 20) } }) catch |e| switch (e) {
         error.Invalid, error.Corrupt, error.Unsupported, error.UnsupportedMethod, error.UnsupportedEncryption, error.PasswordRequired, error.LimitExceeded, error.Truncated => return,
         else => return e,
     };

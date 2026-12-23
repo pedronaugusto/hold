@@ -3,6 +3,7 @@ const std = @import("std");
 const hold = @import("../hold.zig");
 const testdata = @import("testdata");
 const aegis = @import("aegis");
+const shakedown = @import("shakedown");
 
 fn case(name: []const u8) []const u8 {
     for (testdata.sevenz) |c| if (std.mem.eql(u8, c.name, name)) return c.archive;
@@ -18,7 +19,7 @@ fn readAll(archive: *hold.sevenz.Archive, item: hold.sevenz.Item, out: []u8) ![]
 
 test "7z: a solid folder's entries read in any order" {
     const gpa = std.testing.allocator;
-    var archive = try hold.sevenz.Archive.open(gpa, .{ .memory = case("sevenz/7zz-deflate.7z") }, .{});
+    var archive = try hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = case("sevenz/7zz-deflate.7z") }, .{});
     defer archive.deinit();
     const items = archive.entries();
     var buf: [64 * 1024]u8 = undefined;
@@ -52,7 +53,7 @@ test "7z: a changed byte fails its entry's CRC" {
     // Copy stores the contents as they are: the first packed bytes are
     // the first file's.
     bytes[32] ^= 1;
-    var archive = try hold.sevenz.Archive.open(gpa, .{ .memory = bytes }, .{});
+    var archive = try hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = bytes }, .{});
     defer archive.deinit();
     var buf: [64 * 1024]u8 = undefined;
     var failed = false;
@@ -73,21 +74,21 @@ test "7z: a changed header fails its CRC, a cut archive is truncated" {
     const bytes = try gpa.dupe(u8, original);
     defer gpa.free(bytes);
     bytes[bytes.len - 3] ^= 1;
-    try std.testing.expectError(error.Corrupt, hold.sevenz.Archive.open(gpa, .{ .memory = bytes }, .{}));
-    try std.testing.expectError(error.Truncated, hold.sevenz.Archive.open(gpa, .{ .memory = original[0 .. original.len - 1] }, .{}));
-    try std.testing.expectError(error.Invalid, hold.sevenz.Archive.open(gpa, .{ .memory = "7z" }, .{}));
+    try std.testing.expectError(error.Corrupt, hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = bytes }, .{}));
+    try std.testing.expectError(error.Truncated, hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = original[0 .. original.len - 1] }, .{}));
+    try std.testing.expectError(error.Invalid, hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = "7z" }, .{}));
 }
 
 test "7z: the header's bounds hold" {
     const gpa = std.testing.allocator;
     const bytes = case("sevenz/7zz-deflate.7z");
-    try std.testing.expectError(error.LimitExceeded, hold.sevenz.Archive.open(gpa, .{ .memory = bytes }, .{ .limits = .{ .directory = .fromRaw(16) } }));
-    try std.testing.expectError(error.LimitExceeded, hold.sevenz.Archive.open(gpa, .{ .memory = bytes }, .{ .limits = .{ .entries = .fromRaw(2) } }));
+    try std.testing.expectError(error.LimitExceeded, hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = bytes }, .{ .limits = .{ .directory = .fromRaw(16) } }));
+    try std.testing.expectError(error.LimitExceeded, hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = bytes }, .{ .limits = .{ .entries = .fromRaw(2) } }));
 }
 
 test "7z: an encrypted folder wants the password" {
     const gpa = std.testing.allocator;
-    var archive = try hold.sevenz.Archive.open(gpa, .{ .memory = case("sevenz/7zz-aes-deflate.7z") }, .{});
+    var archive = try hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = case("sevenz/7zz-aes-deflate.7z") }, .{});
     defer archive.deinit();
     for (archive.entries()) |it| {
         if (it.folder == null) continue;
@@ -101,7 +102,7 @@ test "7z: a folder opened again takes the key derived before" {
     var password: aegis.SecretBytes = try .init(gpa, 4);
     defer password.deinit(gpa);
     try password.replace("hold");
-    var archive = try hold.sevenz.Archive.open(gpa, .{ .memory = case("sevenz/7zz-aes-deflate.7z") }, .{ .password = &password });
+    var archive = try hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = case("sevenz/7zz-aes-deflate.7z") }, .{ .password = &password });
     defer archive.deinit();
     const first = for (archive.entries()) |it| {
         if (it.folder != null) break it;
@@ -112,6 +113,32 @@ test "7z: a folder opened again takes the key derived before" {
     // Changed where the archive keeps it, the key no longer decrypts.
     archive.key.?.secret.exposeMut().* = @splat(0);
     try std.testing.expectError(error.WrongPassword, readAll(&archive, first, &out));
+}
+
+test "7z: a cancel while a key is derived ends the call, and the next one derives it whole" {
+    const gpa = std.testing.allocator;
+    var password: aegis.SecretBytes = try .init(gpa, 4);
+    defer password.deinit(gpa);
+    try password.replace("hold");
+    const fio = try shakedown.FaultIo.init(gpa, std.testing.io, .{});
+    defer fio.deinit();
+    // The second check for a cancel is past the first rounds. The memory
+    // source asks for none of its own.
+    const plan = [_]shakedown.IoPlan.Entry{.{ .at = .{ .nth = .{ .call = .checkCancel, .n = 2 } }, .fault = .cancel }};
+    var archive = try hold.sevenz.Archive.open(fio.io(), gpa, .{ .memory = case("sevenz/7zz-aes-deflate.7z") }, .{ .password = &password });
+    defer archive.deinit();
+    const first = for (archive.entries()) |it| {
+        if (it.folder != null) break it;
+    } else unreachable; // unreachable: the case has files with contents
+    try fio.setPlan(&plan);
+    try std.testing.expectError(error.Canceled, archive.contents(first, &.{}));
+    try std.testing.expectEqual(@as(usize, 1), fio.fired().len);
+    var out: [64 * 1024]u8 = undefined;
+    const got = try readAll(&archive, first, &out);
+    try std.testing.expectEqual(first.entry.size, got.len);
+    // An encrypted header's key, as the archive opens.
+    try fio.setPlan(&plan);
+    try std.testing.expectError(error.Canceled, hold.sevenz.Archive.open(fio.io(), gpa, .{ .memory = case("sevenz/7zz-aes-header.7z") }, .{ .password = &password }));
 }
 
 /// One copied file "a" holding "abc", its header written by hand: the
@@ -138,7 +165,7 @@ test "7z: a header written by hand reads" {
     const gpa = std.testing.allocator;
     const bytes = try sevenzOf(gpa, "abc", hand_header);
     defer gpa.free(bytes);
-    var archive = try hold.sevenz.Archive.open(gpa, .{ .memory = bytes }, .{});
+    var archive = try hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = bytes }, .{});
     defer archive.deinit();
     try std.testing.expectEqual(@as(usize, 1), archive.entries().len);
     const item = archive.entries()[0];
@@ -151,7 +178,7 @@ test "7z: BCJ2 reads its four packed streams side by side, from memory and from 
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     const bytes = case("sevenz/7zz-bcj2.7z");
-    var from_memory = try hold.sevenz.Archive.open(gpa, .{ .memory = bytes }, .{});
+    var from_memory = try hold.sevenz.Archive.open(io, gpa, .{ .memory = bytes }, .{});
     defer from_memory.deinit();
     var want: [32 * 1024]u8 = undefined;
     const plain = try readAll(&from_memory, from_memory.entries()[0], &want);
@@ -164,7 +191,7 @@ test "7z: BCJ2 reads its four packed streams side by side, from memory and from 
     defer file.close(io);
     var file_buffer: [4096]u8 = undefined;
     var fr = file.reader(io, &file_buffer);
-    var from_file = try hold.sevenz.Archive.open(gpa, .{ .file = &fr }, .{});
+    var from_file = try hold.sevenz.Archive.open(io, gpa, .{ .file = &fr }, .{});
     defer from_file.deinit();
     var got: [32 * 1024]u8 = undefined;
     try std.testing.expectEqualSlices(u8, plain, try readAll(&from_file, from_file.entries()[0], &got));
@@ -179,7 +206,7 @@ test "7z: a changed BCJ2 call stream fails its entry as corrupt" {
     const bytes = try gpa.dupe(u8, case("libarchive/7zip_bcj2_copy_1.7z"));
     defer gpa.free(bytes);
     @memset(bytes[32 + 24220 ..][0..1132], 0);
-    var archive = try hold.sevenz.Archive.open(gpa, .{ .memory = bytes }, .{});
+    var archive = try hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = bytes }, .{});
     defer archive.deinit();
     var out: [32 * 1024]u8 = undefined;
     try std.testing.expectError(error.CorruptStream, readAll(&archive, archive.entries()[0], &out));
@@ -191,7 +218,7 @@ test "7z: an entry past others that fail to decode is Corrupt, and err says how 
     defer password.deinit(gpa);
     try password.replace("wrong");
     var diagnostic: hold.Diagnostic = .{};
-    var archive = try hold.sevenz.Archive.open(gpa, .{ .memory = case("sevenz/7zz-aes-deflate.7z") }, .{ .password = &password, .diagnostic = &diagnostic });
+    var archive = try hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = case("sevenz/7zz-aes-deflate.7z") }, .{ .password = &password, .diagnostic = &diagnostic });
     defer archive.deinit();
     // The last of the folder's five.
     var last: ?hold.sevenz.Item = null;
@@ -209,7 +236,7 @@ fn openHand(contents: []const u8, header: []const u8, entries: u64) !void {
     const gpa = std.testing.allocator;
     const bytes = try sevenzOf(gpa, contents, header);
     defer gpa.free(bytes);
-    var archive = try hold.sevenz.Archive.open(gpa, .{ .memory = bytes }, .{ .limits = .{ .entries = .fromRaw(entries) } });
+    var archive = try hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = bytes }, .{ .limits = .{ .entries = .fromRaw(entries) } });
     archive.deinit();
 }
 

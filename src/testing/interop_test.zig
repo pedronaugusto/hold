@@ -253,7 +253,7 @@ fn sevenzManifest(gpa: std.mem.Allocator, archive_bytes: []const u8, out: *std.I
 
 /// The manifest with one password; whether it was wrong anywhere.
 fn sevenzWith(gpa: std.mem.Allocator, archive_bytes: []const u8, password: *const aegis.SecretBytes, out: *std.Io.Writer) !bool {
-    var archive = hold.sevenz.Archive.open(gpa, .{ .memory = archive_bytes }, .{ .password = password }) catch |err| {
+    var archive = hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = archive_bytes }, .{ .password = password }) catch |err| {
         try out.print("error {s}\n", .{@errorName(err)});
         return err == error.WrongPassword;
     };

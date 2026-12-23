@@ -365,7 +365,7 @@ test "a 7z extracts, its solid folder read once in order" {
     const bytes = for (testdata.sevenz) |c| {
         if (std.mem.eql(u8, c.name, "sevenz/7zz-deflate.7z")) break c.archive;
     } else unreachable; // unreachable: the index has it
-    var archive = try hold.sevenz.Archive.open(gpa, .{ .memory = bytes }, .{});
+    var archive = try hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = bytes }, .{});
     defer archive.deinit();
     const s = try hold.extract(std.testing.io, gpa, tmp.dir, .{ .sevenz = &archive }, .{ .level = .data });
     try std.testing.expectEqual(@as(u64, 4), s.files);
@@ -395,7 +395,7 @@ test "a cancel inside a 7z packed stream's own reader ends the extraction as Can
     defer fio.deinit();
     var file_buffer: [4096]u8 = undefined;
     var fr = file.reader(fio.io(), &file_buffer);
-    var archive = try hold.sevenz.Archive.open(gpa, .{ .file = &fr }, .{});
+    var archive = try hold.sevenz.Archive.open(io, gpa, .{ .file = &fr }, .{});
     defer archive.deinit();
     // The header is read; the next positional read is a packed stream's,
     // through a reader of its own, not `fr`.

@@ -247,7 +247,7 @@ const Context = struct {
     }
 
     fn sevenzRead(c: *Context) Error!void {
-        var a = try hold.sevenz.Archive.open(c.gpa, .{ .memory = c.archive }, .{});
+        var a = try hold.sevenz.Archive.open(c.io, c.gpa, .{ .memory = c.archive }, .{});
         defer a.deinit();
         var total: u64 = 0;
         for (a.entries()) |item| total += try c.drain(try a.contents(item, &.{}));
