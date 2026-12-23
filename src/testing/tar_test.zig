@@ -34,3 +34,49 @@ test "a pax archive round-trips" {
 fn rep(comptime c: u8, comptime n: usize) [n]u8 {
     return @splat(c);
 }
+
+/// Writes the checksum of the header block at `at`, after a field of it was
+/// changed.
+fn sumHeader(bytes: []u8, at: usize) void {
+    const block = bytes[at..][0..512];
+    @memset(block[148..156], ' ');
+    var sum: u32 = 0;
+    for (block) |b| sum += b;
+    _ = std.mem.print(block[148..156], "{o:0>6}\x00 ", .{sum}) catch unreachable; // unreachable: 512 bytes sum to six octal digits
+}
+
+test "pax sparse records on an entry without contents are passed over" {
+    const gpa = std.testing.allocator;
+    for ("234567V") |flag| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+        // A pax header, its records, then the entry's header at 1,024.
+        try tw.add(.{ .entry = .{ .name = "a", .kind = .directory }, .records = &.{
+            .{ .key = "GNU.sparse.major", .value = "1" },
+            .{ .key = "GNU.sparse.minor", .value = "0" },
+            .{ .key = "GNU.sparse.realsize", .value = "0" },
+        } }, "");
+        try tw.add(.{ .entry = .{ .name = "b" } }, "data");
+        try tw.finish();
+        const bytes = out.written();
+        // A size that such an entry has no data for.
+        bytes[1024 + 156] = flag;
+        @memcpy(bytes[1024 + 124 ..][0..11], "00000001000");
+        sumHeader(bytes, 1024);
+
+        var in: std.Io.Reader = .fixed(bytes);
+        var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{});
+        defer tr.deinit();
+        if (flag == '7') {
+            // A file: it has contents, and the map is at their start.
+            try std.testing.expectError(error.Invalid, tr.next());
+            continue;
+        }
+        const a = (try tr.next()).?;
+        try std.testing.expectEqualStrings("a", a.name);
+        try std.testing.expectEqual(@as(u64, 0), a.size);
+        try std.testing.expectEqualStrings("b", (try tr.next()).?.name);
+        try std.testing.expectEqual(@as(?hold.Entry, null), try tr.next());
+    }
+}

@@ -433,19 +433,6 @@ fn entry(r: *Reader, at: u64, flag: u8, header_size: u64) NextError!Entry {
         else => .file,
     };
 
-    const data_size = try r.paxNumber("size", at) orelse header_size;
-    var logical = data_size;
-    var sparse = false;
-    if (flag == 'S') {
-        logical = try r.number(header.gnu_realsize, at);
-        try r.oldSparse(at);
-        sparse = true;
-    } else if (try r.paxSparse(at, data_size)) |real| {
-        logical = real.size;
-        if (real.name) |n| e.name = n;
-        sparse = true;
-    }
-
     // Which entries carry data after their header. A directory, a link or
     // a device carries none whatever its size field says, as libarchive
     // and Go read them (some writers put a size there); a GNU dump
@@ -457,6 +444,24 @@ fn entry(r: *Reader, at: u64, flag: u8, header_size: u64) NextError!Entry {
         else => false,
     };
     const stored = has_data or flag == 'D' or flag == 'M';
+
+    const data_size = try r.paxNumber("size", at) orelse header_size;
+    var logical = data_size;
+    var sparse = false;
+    if (flag == 'S') {
+        logical = try r.number(header.gnu_realsize, at);
+        try r.oldSparse(at);
+        sparse = true;
+    } else if (has_data) {
+        // Only contents have a sparse map: the records say nothing of an
+        // entry that has none.
+        if (try r.paxSparse(at, data_size)) |real| {
+            logical = real.size;
+            if (real.name) |n| e.name = n;
+            sparse = true;
+        }
+    }
+
     const c = &r.reader;
     c.* = .{ .interface = c.interface, .input = r.input, .owner = r };
     c.interface.seek = 0;
@@ -466,7 +471,7 @@ fn entry(r: *Reader, at: u64, flag: u8, header_size: u64) NextError!Entry {
     c.logical_left = if (has_data) logical else 0;
     if (sparse) {
         try r.checkSparse(at, logical);
-        c.sparse = has_data;
+        c.sparse = true;
     }
     e.size = if (has_data) logical else 0;
     r.entries += 1;

@@ -32,6 +32,8 @@ follow [Semantic Versioning](https://semver.org/).
   entry streamed past 4 GiB, as `zip.Writer` writes one by default.
 - `zip.Stream` passes over an entry's compressed bytes whole, those after its stream's end included, so the next
   header is read where it starts.
+- `tar.Reader` interprets pax sparse records only for an entry that has contents: on a directory, a link or a
+  device they are passed over.
 
 ## [0.2.3] - 2026-12-20
 
