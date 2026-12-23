@@ -51,6 +51,7 @@ follow [Semantic Versioning](https://semver.org/).
 - Extraction reads no more of a zip or 7z symbolic link's target than the longest path it takes (`name.max_len`):
   a longer one is `error.UnsafeLink`, and under `links = .refuse` a target is not read at all.
 - A hard link between two deeply nested directories links the file it names.
+- Extraction leaves a file where it is under a hard link to its own name.
 
 ## [0.2.3] - 2026-12-20
 

@@ -414,12 +414,14 @@ const Extraction = struct {
             // asked and never followed: a link (which `hardLink` would link
             // itself), a directory, or any other file is refused, whatever
             // the bookkeeping says.
-            const there = airlock.FileId.ofPath(x.io, from_dir, from.base, .{ .follow_symlinks = false }) catch |err| switch (err) {
-                error.FileNotFound, error.NotDir => null,
-                else => |other| return other,
-            };
-            if (there == null or !there.?.eql(id)) return x.fail(.unsafe_link, error.UnsafeLink);
+            if (!try x.holds(from_dir, from.base, id)) return x.fail(.unsafe_link, error.UnsafeLink);
             const to_dir = try x.openPath(to.dir, true);
+            // The file is under the new name already, which may be the old
+            // one: removing it could remove the file.
+            if (try x.holds(to_dir, to.base, id)) {
+                x.summary.links += 1;
+                continue;
+            }
             to_dir.deleteFile(x.io, to.base) catch |err| switch (err) {
                 error.FileNotFound => {},
                 else => |other| return other,
@@ -431,6 +433,15 @@ const Extraction = struct {
             try x.touch(to.dir, l.entry);
             x.summary.links += 1;
         }
+    }
+
+    /// Whether the name `base` of `dir`, not followed, is the file `id`.
+    fn holds(x: *Extraction, dir: Io.Dir, base: []const u8, id: airlock.FileId) Error!bool {
+        const there = airlock.FileId.ofPath(x.io, dir, base, .{ .follow_symlinks = false }) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir => return false,
+            else => |other| return other,
+        };
+        return there.eql(id);
     }
 
     /// Directories' permissions and times, last and deepest first: writing

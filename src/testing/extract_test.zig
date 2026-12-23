@@ -597,3 +597,24 @@ test "a hard link between two deep directories links the file it names" {
     var buf: [16]u8 = undefined;
     try std.testing.expectEqualStrings("right", try readFile(tmp.dir, b ++ "y", &buf));
 }
+
+test "a hard link to its own name, or to one that is the file already, leaves the file" {
+    const gpa = std.testing.allocator;
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "d/f" }, .contents = "data" },
+        .{ .entry = .{ .name = "d/f", .kind = .hardlink, .link = "d/f" } },
+        .{ .entry = .{ .name = "./d//f", .kind = .hardlink, .link = "d/f" } },
+        .{ .entry = .{ .name = "g", .kind = .hardlink, .link = "d/f" } },
+        .{ .entry = .{ .name = "g", .kind = .hardlink, .link = "d/f" } },
+    });
+    defer gpa.free(archive);
+    for ([_]hold.Extract.Place{ .rename, .in_place }) |place| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const summary = try extractTar(tmp.dir, archive, .{ .place = place });
+        try std.testing.expectEqual(@as(u64, 4), summary.links);
+        var buf: [16]u8 = undefined;
+        try std.testing.expectEqualStrings("data", try readFile(tmp.dir, "d/f", &buf));
+        try std.testing.expectEqualStrings("data", try readFile(tmp.dir, "g", &buf));
+    }
+}
