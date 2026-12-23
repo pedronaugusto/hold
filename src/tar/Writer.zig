@@ -80,7 +80,8 @@ pub const BeginError = error{
     EntryOpen,
     /// The dialect cannot hold a field (ustar), or a field is out of every
     /// dialect's range: a name or link with a NUL, a device number past
-    /// what a header holds, an `other` entry.
+    /// what a header holds, an `other` entry; or contents on a hard link
+    /// outside pax, whose readers alone look for them. Nothing was written.
     Unrepresentable,
     WriteFailed,
 };
@@ -112,6 +113,7 @@ pub fn begin(w: *Writer, h: Header) BeginError!void {
         .file, .hardlink => e.size,
         else => 0,
     };
+    // Drafted whole before any of it is written.
     var d: Draft = .{ .format = w.options.format };
     try w.draftNames(&d, h);
     try d.numbers(e, size);
@@ -133,10 +135,11 @@ pub fn begin(w: *Writer, h: Header) BeginError!void {
         @memcpy(d.b[257..263], "ustar\x00");
         @memcpy(d.b[263..265], "00");
     }
-    if (d.n != 0 or h.records.len != 0) {
-        if (d.format != .pax) return error.Unrepresentable;
-        try w.paxHeader('x', d.records[0..d.n], h.records, h);
-    }
+    const extended = d.n != 0 or h.records.len != 0;
+    if (extended and d.format != .pax) return error.Unrepresentable;
+    if (d.long_name) try w.longHeader('L', e.name, h);
+    if (d.long_link) try w.longHeader('K', e.link, h);
+    if (extended) try w.paxHeader('x', d.records[0..d.n], h.records, h);
     header.putChecksum(&d.b, w.options.checksum);
     try w.raw(&d.b);
     w.left = size;
@@ -150,6 +153,9 @@ const Draft = struct {
     b: header.Block = std.mem.zeroes(header.Block),
     records: [12]pax.Record = undefined,
     n: usize = 0,
+    /// GNU: the name or link goes in a long header before the entry's.
+    long_name: bool = false,
+    long_link: bool = false,
     /// Room for the records' values the draft formats itself.
     digits: [3][24]u8 = undefined,
     stamps: [3][40]u8 = undefined,
@@ -160,7 +166,9 @@ const Draft = struct {
     }
 
     /// uid, gid and size: octal where they fit, else a pax record (the
-    /// field zero) or base-256 (GNU).
+    /// field zero) or base-256 (GNU). A hard link's size is a pax record
+    /// too: only after a pax header does a reader take one's data for its
+    /// own (POSIX.1-2001), since older writers put a size there with none.
     fn numbers(d: *Draft, e: Entry, size: u64) BeginError!void {
         const Number = struct { field: header.Field, key: []const u8, value: u64 };
         const nums = [_]Number{
@@ -179,6 +187,10 @@ const Draft = struct {
                 },
                 .gnu => header.putBase256(num.field.slot(&d.b), std.math.cast(i64, num.value) orelse return error.Unrepresentable),
             }
+        }
+        if (e.kind == .hardlink and size != 0) {
+            if (d.format != .pax) return error.Unrepresentable;
+            if (header.fitsOctal(header.size.len, size)) d.record("size", d.digits[2][0..std.fmt.printInt(&d.digits[2], size, 10, .lower, .{})]);
         }
         header.putOctal(header.mode.slot(&d.b), (e.mode orelse defaultMode(e.kind)) & 0o7777);
         const major = e.device.major;
@@ -240,8 +252,7 @@ const Draft = struct {
 };
 
 /// The name and link: in the header where they fit (a ustar name split at
-/// a `/`), else in records (pax) or GNU long headers written now, before
-/// the entry's.
+/// a `/`), else in records (pax) or GNU long headers.
 fn draftNames(w: *Writer, d: *Draft, h: Header) BeginError!void {
     const e = h.entry;
     const name_text = d.format != .pax or text.isAscii(e.name);
@@ -259,7 +270,8 @@ fn draftNames(w: *Writer, d: *Draft, h: Header) BeginError!void {
             putTruncated(header.name.slot(&d.b), h.ustar_name orelse e.name);
         },
         .gnu => {
-            try w.longHeader('L', e.name, h);
+            if (!header.fitsOctal(header.size.len, e.name.len + 1)) return error.Unrepresentable;
+            d.long_name = true;
             putTruncated(header.name.slot(&d.b), h.ustar_name orelse e.name);
         },
     }
@@ -272,7 +284,8 @@ fn draftNames(w: *Writer, d: *Draft, h: Header) BeginError!void {
             putTruncated(header.linkname.slot(&d.b), h.ustar_link orelse e.link);
         },
         .gnu => {
-            try w.longHeader('K', e.link, h);
+            if (!header.fitsOctal(header.size.len, e.link.len + 1)) return error.Unrepresentable;
+            d.long_link = true;
             putTruncated(header.linkname.slot(&d.b), h.ustar_link orelse e.link);
         },
     }
@@ -429,13 +442,13 @@ fn defaultPaxName(name: []const u8, buffer: *[header.name.len]u8) []const u8 {
     return buffer[0..at];
 }
 
-/// GNU's `././@LongLink` header and the name or link it carries.
+/// GNU's `././@LongLink` header and the name or link it carries, whose
+/// length `draftNames` checked.
 fn longHeader(w: *Writer, flag: u8, long: []const u8, h: Header) BeginError!void {
     var b = std.mem.zeroes(header.Block);
     try w.paxBlock(&b, flag, "././@LongLink", 0o644, h);
     @memcpy(b[257..265], "ustar  \x00");
     const len = long.len + 1;
-    if (!header.fitsOctal(12, len)) return error.Unrepresentable;
     header.putOctal(header.size.slot(&b), len);
     header.putChecksum(&b, w.options.checksum);
     try w.raw(&b);

@@ -42,6 +42,9 @@ follow [Semantic Versioning](https://semver.org/).
 - `tar.Reader` reads a global pax header in one pass, keeping each key once with its last value: neither the
   header's records nor the entries after it cost more as the header grows. `records` gives the global records in no
   order.
+- `tar.Writer` gives a hard link that carries contents a pax `size` record, which says to a reader that they
+  follow; outside pax such a link is `error.Unrepresentable`.
+- `tar.Writer` writes nothing of an entry it refuses as `error.Unrepresentable`, a GNU long name or link included.
 
 ## [0.2.3] - 2026-12-20
 

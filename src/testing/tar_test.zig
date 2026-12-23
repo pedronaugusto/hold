@@ -186,3 +186,55 @@ test "a global pax header as long as the limit is read in one pass, and costs th
     while (it.next()) |_| n += 1;
     try std.testing.expectEqual(@as(usize, 1 + keys.len), n);
 }
+
+test "a hard link's contents read back in pax, and are refused where no reader looks for them" {
+    const gpa = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+    try tw.add(.{ .entry = .{ .name = "a" } }, "data");
+    try tw.add(.{ .entry = .{ .name = "b", .kind = .hardlink, .link = "a" } }, "data");
+    try tw.add(.{ .entry = .{ .name = "c", .kind = .hardlink, .link = "a" } }, "");
+    try tw.add(.{ .entry = .{ .name = "d" } }, "more");
+    try tw.finish();
+    var in: std.Io.Reader = .fixed(out.written());
+    var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{});
+    defer tr.deinit();
+    for ([_][2][]const u8{ .{ "a", "data" }, .{ "b", "data" }, .{ "c", "" }, .{ "d", "more" } }) |want| {
+        try std.testing.expectEqualStrings(want[0], (try tr.next()).?.name);
+        var buf: [16]u8 = undefined;
+        try std.testing.expectEqualStrings(want[1], buf[0..try tr.contents().readSliceShort(&buf)]);
+    }
+    try std.testing.expectEqual(@as(?hold.Entry, null), try tr.next());
+
+    for ([_]hold.tar.Writer.Format{ .ustar, .gnu }) |format| {
+        var refused: std.Io.Writer.Allocating = .init(gpa);
+        defer refused.deinit();
+        var other: hold.tar.Writer = .init(&refused.writer, &.{}, .{ .format = format });
+        try std.testing.expectError(error.Unrepresentable, other.add(.{ .entry = .{ .name = "b", .kind = .hardlink, .link = "a" } }, "data"));
+        try other.add(.{ .entry = .{ .name = "b", .kind = .hardlink, .link = "a" } }, "");
+    }
+}
+
+test "a GNU entry refused after its long name writes nothing of itself" {
+    const gpa = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{ .format = .gnu });
+    const long = rep('x', 150);
+    // An owner past its field, records only pax has, a hard link's contents.
+    try std.testing.expectError(error.Unrepresentable, tw.add(.{ .entry = .{ .name = &long, .uname = &rep('u', 40) } }, ""));
+    try std.testing.expectError(error.Unrepresentable, tw.add(.{ .entry = .{ .name = &long }, .records = &.{.{ .key = "a", .value = "b" }} }, ""));
+    try std.testing.expectError(error.Unrepresentable, tw.add(.{ .entry = .{ .name = "h", .kind = .hardlink, .link = &long } }, "data"));
+    try std.testing.expectEqual(@as(usize, 0), out.written().len);
+    try tw.add(.{ .entry = .{ .name = "short.txt", .kind = .symlink, .link = &long } }, "");
+    try tw.add(.{ .entry = .{ .name = &long } }, "");
+    try tw.finish();
+    var in: std.Io.Reader = .fixed(out.written());
+    var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{});
+    defer tr.deinit();
+    const short = (try tr.next()).?;
+    try std.testing.expectEqualStrings("short.txt", short.name);
+    try std.testing.expectEqualStrings(&long, short.link);
+    try std.testing.expectEqualStrings(&long, (try tr.next()).?.name);
+}
