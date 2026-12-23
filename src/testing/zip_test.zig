@@ -132,3 +132,29 @@ test "overlapping entries are refused when the archive is opened" {
     try std.testing.expectError(error.Overlap, hold.zip.Archive.open(gpa, .{ .memory = bytes }, .{ .diagnostic = &diag }));
     try std.testing.expectEqual(hold.Diagnostic.Reason.overlap, diag.reason);
 }
+
+test "an NTFS field too short for its reserved bytes holds no time, and the entry reads" {
+    const gpa = std.testing.allocator;
+    const t: std.Io.Timestamp = hold.Entry.seconds(1_600_000_000);
+    for (0..4) |len| {
+        var field: [7]u8 = @splat(0);
+        field[0] = 0x0a;
+        field[2] = @intCast(len);
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+        defer zw.deinit();
+        try zw.add(.{ .entry = .{ .name = "a", .mtime = t }, .extended_time = false, .extra = field[0 .. 4 + len] }, "data");
+        try zw.finish("");
+
+        var archive = try hold.zip.Archive.open(gpa, .{ .memory = out.written() }, .{});
+        defer archive.deinit();
+        // The DOS time stands.
+        try std.testing.expectEqual(t.nanoseconds, archive.find("a").?.entry.mtime.?.nanoseconds);
+
+        var in: std.Io.Reader = .fixed(out.written());
+        var st: hold.zip.Stream = .init(gpa, &in, &.{}, .{});
+        defer st.deinit();
+        try std.testing.expectEqual(t.nanoseconds, (try st.next()).?.entry.mtime.?.nanoseconds);
+    }
+}

@@ -11,6 +11,8 @@ follow [Semantic Versioning](https://semver.org/).
 - On Windows, extraction refuses every device name, in an entry's name (`error.UnsafeName`) and in a symbolic
   link's target (`error.UnsafeLink`): one with spaces before its extension (`NUL .txt`), and `COM` or `LPT` with a
   zero or a superscript one, two or three, were taken as ordinary names.
+- A zip NTFS time field (0x000a) shorter than its four reserved bytes holds no time: `zip.Archive.open` and
+  `zip.Stream.next` read the entry with its DOS time.
 
 ## [0.2.3] - 2026-12-20
 
