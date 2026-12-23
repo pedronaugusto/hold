@@ -115,3 +115,74 @@ test "a pax length past an i64 is refused, an entry's size and a sparse file's" 
     try std.testing.expectEqual(@as(u64, std.math.maxInt(i64)), (try tr.next()).?.size);
     try std.testing.expectError(error.Truncated, tr.next());
 }
+
+test "global pax records: each key once with its last value, an empty one removing it" {
+    const gpa = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+    try tw.global(.{ .entry = .{ .name = "g" }, .records = &.{
+        .{ .key = "uname", .value = "first" },
+        .{ .key = "comment", .value = "same" },
+        .{ .key = "comment", .value = "same" },
+        .{ .key = "uname", .value = "last" },
+        .{ .key = "gname", .value = "group" },
+    } });
+    try tw.add(.{ .entry = .{ .name = "a" } }, "");
+    try tw.global(.{ .entry = .{ .name = "g" }, .records = &.{
+        .{ .key = "gname", .value = "" },
+        .{ .key = "uname", .value = "second" },
+        .{ .key = "never", .value = "" },
+    } });
+    try tw.add(.{ .entry = .{ .name = "b" } }, "");
+    try tw.finish();
+
+    var in: std.Io.Reader = .fixed(out.written());
+    var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{});
+    defer tr.deinit();
+    const a = (try tr.next()).?;
+    try std.testing.expectEqualStrings("last", a.uname);
+    try std.testing.expectEqualStrings("group", a.gname);
+    var it = tr.records();
+    var count: usize = 0;
+    while (it.next()) |_| count += 1;
+    try std.testing.expectEqual(@as(usize, 3), count);
+    const b = (try tr.next()).?;
+    try std.testing.expectEqualStrings("second", b.uname);
+    try std.testing.expectEqualStrings("", b.gname);
+    it = tr.records();
+    count = 0;
+    while (it.next()) |_| count += 1;
+    try std.testing.expectEqual(@as(usize, 2), count);
+}
+
+test "a global pax header as long as the limit is read in one pass, and costs the entries after it nothing" {
+    const gpa = std.testing.allocator;
+    // A key given again and again, and keys given once.
+    var records: std.ArrayList(hold.tar.Record) = .empty;
+    defer records.deinit(gpa);
+    try records.appendNTimes(gpa, .{ .key = "a", .value = "b" }, 80_000);
+    var keys: [40_000][5]u8 = undefined;
+    for (&keys, 0..) |*key, i| {
+        _ = std.mem.print(key, "{d:0>5}", .{i}) catch unreachable; // unreachable: five digits hold it
+        try records.append(gpa, .{ .key = key, .value = "v" });
+    }
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+    try tw.global(.{ .entry = .{ .name = "g" }, .records = records.items });
+    const count = 2000;
+    for (0..count) |_| try tw.add(.{ .entry = .{ .name = "f" } }, "");
+    try tw.finish();
+
+    var in: std.Io.Reader = .fixed(out.written());
+    var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{});
+    defer tr.deinit();
+    var n: usize = 0;
+    while (try tr.next()) |_| n += 1;
+    try std.testing.expectEqual(@as(usize, count), n);
+    var it = tr.records();
+    n = 0;
+    while (it.next()) |_| n += 1;
+    try std.testing.expectEqual(@as(usize, 1 + keys.len), n);
+}

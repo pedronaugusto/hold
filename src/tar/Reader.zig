@@ -52,8 +52,10 @@ joined: [header.prefix.len + 1 + header.name.len]u8 = undefined,
 local: []u8 = &.{},
 long_name: []u8 = &.{},
 long_link: []u8 = &.{},
-/// Private: the pax records every later entry takes, re-encoded.
-global: std.ArrayList(u8) = .empty,
+/// Private: the pax records every later entry takes, each key once with
+/// its last value, the two one allocation; and their length as records.
+global: Globals = .empty,
+global_len: u64 = 0,
 /// Private: the current entry's sparse map, empty for a plain file.
 sparse: std.ArrayList(Segment) = .empty,
 /// Private: the current entry's typeflag and format.
@@ -67,6 +69,9 @@ pax_seen: bool = false,
 map_used: u64 = 0,
 /// Private: the contents' reader and where it is.
 reader: Contents,
+
+/// The type of a reader's private `global`.
+pub const Globals = std.array_hash_map.String([]const u8);
 
 pub const NextError = error{
     /// A header, a number in one or a pax record is malformed, or a
@@ -95,6 +100,7 @@ pub fn init(gpa: Allocator, input: *Io.Reader, buffer: []u8, options: Options) R
 
 pub fn deinit(r: *Reader) void {
     r.releaseExtensions();
+    for (r.global.keys(), r.global.values()) |key, v| r.gpa.free(allocated(key, v));
     r.global.deinit(r.gpa);
     r.sparse.deinit(r.gpa);
     r.* = undefined;
@@ -143,7 +149,7 @@ pub fn next(r: *Reader) NextError!?Entry {
                 defer r.gpa.free(data);
                 try r.readExtension(&data, size, at);
                 try r.checkRecords(data, at);
-                try r.mergeGlobal(data);
+                try r.mergeGlobal(data, at);
                 r.pax_seen = true;
                 saw_extension = true;
             },
@@ -188,20 +194,22 @@ pub fn segments(r: *const Reader) []const Segment {
     return r.sparse.items;
 }
 
-/// The current entry's pax records, then the global ones it takes, in
-/// order; a key may appear in both, the first one found applying.
+/// The current entry's pax records in order, then the global ones it takes,
+/// each key once and in no order; a key may appear in both, the entry's own
+/// applying.
 pub fn records(r: *const Reader) Records {
-    return .{ .local = .{ .data = r.local }, .global = .{ .data = r.global.items } };
+    return .{ .local = .{ .data = r.local }, .global = r.global.iterator() };
 }
 
 pub const Records = struct {
     local: pax.Iterator,
-    global: pax.Iterator,
+    global: Globals.Iterator,
 
     pub fn next(it: *Records) ?pax.Record {
-        // Both were checked when they were read.
+        // Checked when they were read.
         if (it.local.next() catch aegis.assert.never("checked by checkRecords")) |rec| return rec;
-        return it.global.next() catch aegis.assert.never("re-encoded by mergeGlobal");
+        const kept = it.global.next() orelse return null;
+        return .{ .key = kept.key_ptr.*, .value = kept.value_ptr.* };
     }
 };
 
@@ -268,22 +276,37 @@ fn checkRecords(r: *Reader, data: []const u8, at: u64) NextError!void {
 }
 
 /// The global records after a `g` header: each key the header names takes
-/// its new value, an empty value removing it.
-fn mergeGlobal(r: *Reader, data: []const u8) NextError!void {
-    var merged: Io.Writer.Allocating = .init(r.gpa);
-    defer merged.deinit();
-    var old: pax.Iterator = .{ .data = r.global.items };
-    while (old.next() catch aegis.assert.never("re-encoded here")) |rec| {
-        if (find(data, rec.key) == null) pax.write(&merged.writer, rec.key, rec.value) catch return error.OutOfMemory;
+/// its last value there, an empty one removing it. One pass over the
+/// header, whatever is held already.
+fn mergeGlobal(r: *Reader, data: []const u8, at: u64) NextError!void {
+    var it: pax.Iterator = .{ .data = data };
+    while (it.next() catch aegis.assert.never("checked by checkRecords")) |rec| {
+        if (rec.value.len == 0) {
+            const old = r.global.fetchSwapRemove(rec.key) orelse continue;
+            r.global_len -= pax.recordLen(old.key, old.value);
+            r.gpa.free(allocated(old.key, old.value));
+            continue;
+        }
+        if (r.global.get(rec.key)) |v| if (std.mem.eql(u8, v, rec.value)) continue;
+        const kept = try r.gpa.alloc(u8, rec.key.len + rec.value.len);
+        errdefer r.gpa.free(kept);
+        @memcpy(kept[0..rec.key.len], rec.key);
+        @memcpy(kept[rec.key.len..], rec.value);
+        const slot = try r.global.getOrPut(r.gpa, kept[0..rec.key.len]);
+        if (slot.found_existing) {
+            r.global_len -= pax.recordLen(slot.key_ptr.*, slot.value_ptr.*);
+            r.gpa.free(allocated(slot.key_ptr.*, slot.value_ptr.*));
+        }
+        slot.key_ptr.* = kept[0..rec.key.len];
+        slot.value_ptr.* = kept[rec.key.len..];
+        r.global_len += pax.recordLen(rec.key, rec.value);
     }
-    var new: pax.Iterator = .{ .data = data };
-    while (new.next() catch aegis.assert.never("checked by checkRecords")) |rec| {
-        if (rec.value.len != 0 and std.mem.eql(u8, find(data, rec.key).?, rec.value))
-            pax.write(&merged.writer, rec.key, rec.value) catch return error.OutOfMemory;
-    }
-    if (Limits.over(r.options.limits.header, merged.writer.end)) return error.LimitExceeded;
-    r.global.clearRetainingCapacity();
-    try r.global.appendSlice(r.gpa, merged.writer.buffered());
+    if (Limits.over(r.options.limits.header, r.global_len)) return r.fail(at, .header_limit, error.LimitExceeded);
+}
+
+/// The one allocation a global record's key and value are.
+fn allocated(key: []const u8, v: []const u8) []const u8 {
+    return key.ptr[0 .. key.len + v.len];
 }
 
 /// The last value `data` gives `key`.
@@ -300,7 +323,7 @@ fn find(data: []const u8, key: []const u8) ?[]const u8 {
 /// one's; an empty local value unsets the global one.
 fn value(r: *const Reader, key: []const u8) ?[]const u8 {
     if (find(r.local, key)) |v| return if (v.len == 0) null else v;
-    return find(r.global.items, key);
+    return r.global.get(key);
 }
 
 /// The current entry's extensions' data, freed.
@@ -376,7 +399,7 @@ fn entry(r: *Reader, at: u64, flag: u8, header_size: u64) NextError!Entry {
     if (Limits.full(r.options.limits.entries, r.entries)) return r.fail(at, .entries_limit, error.LimitExceeded);
     const d = header.dialect(&r.block);
     r.flag = flag;
-    r.format = if (r.local.len != 0 or r.global.items.len != 0) .pax else switch (d) {
+    r.format = if (r.local.len != 0 or r.global.count() != 0) .pax else switch (d) {
         .v7 => .v7,
         .ustar => .ustar,
         .gnu => .gnu,

@@ -9,6 +9,9 @@ follow [Semantic Versioning](https://semver.org/).
 ### Breaking
 
 - `zip.Writer.encoder`, private, is an optional: null outside an entry written through it.
+- `tar.Reader.records` gives the global records each key once and in no order, where they came in order.
+  `tar.Reader.global`, private, and `tar.Reader.Records.global` are a map by key and its iterator
+  (`tar.Reader.Globals`), where they were the records encoded.
 
 ### Fixed
 
@@ -36,6 +39,9 @@ follow [Semantic Versioning](https://semver.org/).
   device they are passed over.
 - `tar.Reader` refuses a pax `size`, `GNU.sparse.size` or `GNU.sparse.realsize` past what an i64 holds
   (`error.Invalid`), as it does a header's own size field.
+- `tar.Reader` reads a global pax header in one pass, keeping each key once with its last value: neither the
+  header's records nor the entries after it cost more as the header grows. `records` gives the global records in no
+  order.
 
 ## [0.2.3] - 2026-12-20
 
