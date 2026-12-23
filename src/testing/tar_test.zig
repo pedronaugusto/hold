@@ -80,3 +80,38 @@ test "pax sparse records on an entry without contents are passed over" {
         try std.testing.expectEqual(@as(?hold.Entry, null), try tr.next());
     }
 }
+
+test "a pax length past an i64 is refused, an entry's size and a sparse file's" {
+    const gpa = std.testing.allocator;
+    const Record = hold.tar.Record;
+    const largest: Record = .{ .key = "size", .value = "18446744073709551615" };
+    // The headers' own length short of 2^64.
+    const back: Record = .{ .key = "size", .value = "18446744073709550080" };
+    const past: Record = .{ .key = "size", .value = "9223372036854775808" };
+    const map: Record = .{ .key = "GNU.sparse.map", .value = "0,4" };
+    const sparse: Record = .{ .key = "GNU.sparse.size", .value = "9223372036854775808" };
+    for ([_][]const Record{ &.{largest}, &.{back}, &.{past}, &.{ map, sparse } }) |records| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+        try tw.add(.{ .entry = .{ .name = "a" }, .records = records }, "data");
+        try tw.finish();
+        var in: std.Io.Reader = .fixed(out.written());
+        var diagnostic: hold.Diagnostic = .{};
+        var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{ .diagnostic = &diagnostic });
+        defer tr.deinit();
+        try std.testing.expectError(error.Invalid, tr.next());
+        try std.testing.expectEqual(hold.Diagnostic.Reason.pax_record, diagnostic.reason);
+    }
+    // The largest an i64 holds is an entry the archive ends inside.
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+    try tw.add(.{ .entry = .{ .name = "a" }, .records = &.{.{ .key = "size", .value = "9223372036854775807" }} }, "data");
+    try tw.finish();
+    var in: std.Io.Reader = .fixed(out.written());
+    var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{});
+    defer tr.deinit();
+    try std.testing.expectEqual(@as(u64, std.math.maxInt(i64)), (try tr.next()).?.size);
+    try std.testing.expectError(error.Truncated, tr.next());
+}

@@ -34,6 +34,8 @@ follow [Semantic Versioning](https://semver.org/).
   header is read where it starts.
 - `tar.Reader` interprets pax sparse records only for an entry that has contents: on a directory, a link or a
   device they are passed over.
+- `tar.Reader` refuses a pax `size`, `GNU.sparse.size` or `GNU.sparse.realsize` past what an i64 holds
+  (`error.Invalid`), as it does a header's own size field.
 
 ## [0.2.3] - 2026-12-20
 

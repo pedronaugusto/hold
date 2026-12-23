@@ -352,6 +352,14 @@ fn paxNumber(r: *Reader, key: []const u8, at: u64) NextError!?u64 {
     return std.fmt.parseUnsigned(u64, v, 10) catch r.fail(at, .pax_record, error.Invalid);
 }
 
+/// A length a pax record gives: as in a header's own field, no more than
+/// an i64 holds, so that no offset past it overflows.
+fn paxSize(r: *Reader, key: []const u8, at: u64) NextError!?u64 {
+    const n = try r.paxNumber(key, at) orelse return null;
+    if (n > std.math.maxInt(i64)) return r.fail(at, .pax_record, error.Invalid);
+    return n;
+}
+
 fn paxTime(r: *Reader, key: []const u8, at: u64) NextError!?Io.Timestamp {
     const v = r.value(key) orelse return null;
     return pax.parseTime(v) catch r.fail(at, .pax_record, error.Invalid);
@@ -445,7 +453,7 @@ fn entry(r: *Reader, at: u64, flag: u8, header_size: u64) NextError!Entry {
     };
     const stored = has_data or flag == 'D' or flag == 'M';
 
-    const data_size = try r.paxNumber("size", at) orelse header_size;
+    const data_size = try r.paxSize("size", at) orelse header_size;
     var logical = data_size;
     var sparse = false;
     if (flag == 'S') {
@@ -522,13 +530,13 @@ fn paxSparse(r: *Reader, at: u64, data_size: u64) NextError!?PaxSparse {
     const major = r.value("GNU.sparse.major");
     if (major) |m| {
         if (!std.mem.eql(u8, m, "1") or !std.mem.eql(u8, r.value("GNU.sparse.minor") orelse "", "0")) return r.fail(at, .sparse_map, error.Invalid);
-        const size = try r.paxNumber("GNU.sparse.realsize", at) orelse return r.fail(at, .sparse_map, error.Invalid);
+        const size = try r.paxSize("GNU.sparse.realsize", at) orelse return r.fail(at, .sparse_map, error.Invalid);
         try r.sparseMapInData(at, data_size);
         return .{ .size = size, .name = r.value("GNU.sparse.name") };
     }
     if (r.value("GNU.sparse.map")) |map| {
         // 0.1: "offset,numbytes,offset,numbytes...".
-        const size = try r.paxNumber("GNU.sparse.size", at) orelse return r.fail(at, .sparse_map, error.Invalid);
+        const size = try r.paxSize("GNU.sparse.size", at) orelse return r.fail(at, .sparse_map, error.Invalid);
         if (map.len != 0) {
             var it = std.mem.splitScalar(u8, map, ',');
             while (it.next()) |off_text| {
@@ -543,7 +551,7 @@ fn paxSparse(r: *Reader, at: u64, data_size: u64) NextError!?PaxSparse {
     if (r.value("GNU.sparse.size")) |_| {
         // 0.0: the pairs as repeated records of the entry's own header,
         // in order.
-        const size = try r.paxNumber("GNU.sparse.size", at) orelse return r.fail(at, .sparse_map, error.Invalid);
+        const size = try r.paxSize("GNU.sparse.size", at) orelse return r.fail(at, .sparse_map, error.Invalid);
         var it: pax.Iterator = .{ .data = r.local };
         var pending: ?u64 = null;
         while (it.next() catch return r.fail(at, .sparse_map, error.Invalid)) |rec| {
