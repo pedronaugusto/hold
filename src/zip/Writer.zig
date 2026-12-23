@@ -99,7 +99,9 @@ directory: std.ArrayList(u8) = .empty,
 count: u64 = 0,
 /// Private: the entry being written.
 current: ?Current = null,
-encoder: codec.Encoder = undefined,
+/// Private: the current entry's encoder, from `begin` until `end` ends its
+/// stream. It must not move while its writer is used.
+encoder: ?codec.Encoder = null,
 /// Private: the compressed bytes, counted on their way out, and where they
 /// are staged (warp's encoders write into a writer's buffer).
 counter: Io.Writer,
@@ -165,7 +167,7 @@ pub fn init(gpa: Allocator, output: *Io.Writer, options: Options) Writer {
 }
 
 pub fn deinit(w: *Writer) void {
-    if (w.current != null and w.current.?.raw == null) w.encoder.deinit();
+    if (w.encoder) |*encoder| encoder.deinit();
     w.directory.deinit(w.gpa);
     w.* = undefined;
 }
@@ -173,13 +175,17 @@ pub fn deinit(w: *Writer) void {
 /// Writes the entry's local header; its contents follow through the
 /// writer returned, then `end`. A symbolic link's contents are its target.
 pub fn begin(w: *Writer, h: Header) BeginError!*Io.Writer {
-    try w.start(h, null, null);
+    if (w.current != null) return error.EntryOpen;
     w.counter.buffer = &w.counter_buffer;
     w.counter.end = 0;
-    w.encoder.init(w.gpa, w.current.?.method, &w.counter, .{ .level = h.level, .size = h.size }) catch |e| {
-        w.current = null;
+    // Before the header: a method warp has no encoder for writes nothing.
+    w.encoder = @as(codec.Encoder, undefined);
+    w.encoder.?.init(w.gpa, methodOf(h, null), &w.counter, .{ .level = h.level, .size = h.size }) catch |e| {
+        w.encoder = null;
         return e;
     };
+    errdefer w.releaseEncoder();
+    try w.start(h, null, null);
     return &w.front;
 }
 
@@ -240,9 +246,11 @@ pub fn add(w: *Writer, h: Header, bytes: []const u8) (BeginError || EndError)!vo
 pub fn end(w: *Writer) EndError!void {
     const cur = &(w.current orelse unreachable); // unreachable: begin opened one
     if (cur.raw == null) {
-        w.front.flush() catch return w.failure orelse error.WriteFailed;
-        w.encoder.finish() catch return error.WriteFailed;
-        w.encoder.deinit();
+        if (w.encoder) |*encoder| {
+            w.front.flush() catch return w.failure orelse error.WriteFailed;
+            encoder.finish() catch return error.WriteFailed;
+            w.releaseEncoder();
+        }
         w.counter.flush() catch return w.failure orelse error.WriteFailed;
         if (cur.header.size) |n| if (n != cur.size) return error.TooShort;
     } else {
@@ -301,6 +309,11 @@ pub fn finish(w: *Writer, comment: []const u8) (EndError || error{EntryOpen})!vo
 
 //=========================================================================
 
+fn releaseEncoder(w: *Writer) void {
+    w.encoder.?.deinit();
+    w.encoder = null;
+}
+
 /// Little-endian fields written in place.
 const Out = struct {
     bytes: []u8,
@@ -348,6 +361,12 @@ fn defaultExternal(e: Entry) u32 {
     return ((kind_bits | (mode & 0o7777)) << 16) | @as(u32, if (e.kind == .directory) 0x10 else 0);
 }
 
+/// The method an entry is written by: only a file's contents, or bytes the
+/// caller compressed, take the header's.
+fn methodOf(h: Header, raw_info: ?Raw) Method {
+    return if (h.entry.kind == .file or raw_info != null) h.method else .stored;
+}
+
 /// The local header, with the values known now: `known` when the caller
 /// gives the CRC and sizes (in memory, or raw).
 fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw) BeginError!void {
@@ -356,7 +375,7 @@ fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw) BeginError!void 
     const e = h.entry;
     if (e.name.len > 0xffff or h.comment.len > 0xffff) return error.TooLarge;
     const known = known_in orelse raw_info;
-    const method: Method = if (e.kind == .file or raw_info != null) h.method else .stored;
+    const method = methodOf(h, raw_info);
     const size_known: ?u64 = if (known) |k| k.size else h.size;
     const descriptor = h.descriptor or known == null;
     const big_size = if (size_known) |n| n >= 0xffffffff else false;
@@ -540,7 +559,7 @@ fn counted(w: *Writer, cur: *Current, bytes: []const u8) Io.Writer.Error!void {
 fn drainFront(io_w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
     const w: *Writer = @alignCast(@fieldParentPtr("front", io_w)); // safe: the vtable is installed only on a Writer's front
     const cur = &w.current.?;
-    const sink = w.encoder.writer();
+    const sink = w.encoder.?.writer();
     var n: usize = 0;
     for (data[0 .. data.len - 1]) |bytes| {
         try w.hashed(cur, sink, bytes);

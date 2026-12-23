@@ -296,3 +296,66 @@ test "an AES entry's MAC is checked where its codec ends before it" {
     bytes[30 * 1024] ^= 1;
     try std.testing.expectError(error.AuthenticationFailed, readEntry(gpa, bytes, "a"));
 }
+
+test "a zip writer is released after an entry that failed, wherever it did" {
+    const gpa = std.testing.allocator;
+    const Method = hold.zip.Method;
+    // Fewer contents than the header's size.
+    for ([_]Method{ .stored, .deflate, .zstd }) |method| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+        defer zw.deinit();
+        const w = try zw.begin(.{ .entry = .{ .name = "a" }, .method = method, .size = 10 });
+        try w.writeAll("short");
+        try std.testing.expectError(error.TooShort, zw.end());
+    }
+    // An output with room for the 31-byte local header and little more: it
+    // fails as the compressed bytes staged last are flushed.
+    for ([_]Method{ .deflate, .zstd }) |method| {
+        var space: [33]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&space);
+        var zw: hold.zip.Writer = .init(gpa, &out, .{});
+        defer zw.deinit();
+        const w = try zw.begin(.{ .entry = .{ .name = "a" }, .method = method });
+        try w.writeAll("contents");
+        try std.testing.expectError(error.WriteFailed, zw.end());
+    }
+    // The same in `add`, with and without an entry before.
+    for ([_]Method{ .stored, .deflate, .zstd }) |method| {
+        for ([_]bool{ false, true }) |before| {
+            var space: [256]u8 = undefined;
+            var out: std.Io.Writer = .fixed(&space);
+            var zw: hold.zip.Writer = .init(gpa, &out, .{});
+            defer zw.deinit();
+            if (before) {
+                const w = try zw.begin(.{ .entry = .{ .name = "b" } });
+                try w.writeAll("contents");
+                try zw.end();
+            }
+            var noise: [300]u8 = undefined;
+            var prng: std.Random.DefaultPrng = .init(0);
+            prng.random().bytes(&noise);
+            try std.testing.expectError(error.WriteFailed, zw.add(.{ .entry = .{ .name = "a" }, .method = method }, &noise));
+        }
+    }
+}
+
+test "an entry whose method warp has no encoder for writes nothing, and the next one is the first" {
+    const gpa = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    try std.testing.expectError(error.UnsupportedMethod, zw.begin(.{ .entry = .{ .name = "a" }, .method = .bzip2 }));
+    try std.testing.expectEqual(@as(usize, 0), out.written().len);
+    const w = try zw.begin(.{ .entry = .{ .name = "b" } });
+    try w.writeAll("contents");
+    try zw.end();
+    try zw.finish("");
+    var in: std.Io.Reader = .fixed(out.written());
+    var st: hold.zip.Stream = .init(gpa, &in, &.{}, .{});
+    defer st.deinit();
+    try std.testing.expectEqualStrings("b", (try st.next()).?.entry.name);
+    try std.testing.expectEqual(null, try st.next());
+}

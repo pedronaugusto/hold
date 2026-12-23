@@ -6,6 +6,10 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Breaking
+
+- `zip.Writer.encoder`, private, is an optional: null outside an entry written through it.
+
 ### Fixed
 
 - On Windows, extraction refuses every device name, in an entry's name (`error.UnsafeName`) and in a symbolic
@@ -18,6 +22,10 @@ follow [Semantic Versioning](https://semver.org/).
 - An AES-encrypted zip entry is read through to its authentication code whatever its method, DEFLATE and LZMA,
   which end by themselves, included: contents changed after they were encrypted fail with
   `error.AuthenticationFailed`.
+- `zip.Writer.deinit` releases the writer's encoder once, after an entry whose `end` or `add` failed too: contents
+  short of the header's size, or an output that fails.
+- `zip.Writer.begin` with a method warp has no encoder for writes nothing (`error.UnsupportedMethod`), so the
+  archive goes on with the next entry.
 
 ## [0.2.3] - 2026-12-20
 
