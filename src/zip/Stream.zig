@@ -268,6 +268,10 @@ pub const Contents = struct {
                 readAll(in, sizes[8..16]) catch |e| return c.short(e);
                 c.expected_size = std.mem.readInt(u64, sizes[8..16], .little);
             }
+        } else {
+            // What the header counts past the decoder's end is the entry's
+            // still: the next header follows it.
+            _ = c.bounded.interface.discardRemaining() catch return if (c.bounded.failure != null) c.fail(error.Truncated) else error.ReadFailed;
         }
         if (c.size != c.expected_size) return c.fail(error.SizeMismatch);
         if (c.crc.final() != c.expected_crc) return c.fail(error.CrcMismatch);

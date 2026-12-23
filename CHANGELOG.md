@@ -30,6 +30,8 @@ follow [Semantic Versioning](https://semver.org/).
   (`error.TooLarge`), before writing any of it.
 - `zip.Stream` reads a data descriptor with ZIP64's eight-byte sizes after a local header without a ZIP64 field: an
   entry streamed past 4 GiB, as `zip.Writer` writes one by default.
+- `zip.Stream` passes over an entry's compressed bytes whole, those after its stream's end included, so the next
+  header is read where it starts.
 
 ## [0.2.3] - 2026-12-20
 

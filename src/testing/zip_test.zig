@@ -406,3 +406,33 @@ test "a data descriptor of eight-byte sizes reads without a ZIP64 field in the l
     try std.testing.expectEqualStrings("b", (try st.next()).?.entry.name);
     try std.testing.expectEqual(null, try st.next());
 }
+
+test "an entry whose compressed size runs past its stream's end is passed over whole, read forward" {
+    const gpa = std.testing.allocator;
+    const plain = "contents, contents, contents";
+    const deflated = try compress(gpa, .deflate, plain);
+    defer gpa.free(deflated);
+    // More after the DEFLATE stream than the reader stages.
+    const longer = try gpa.alloc(u8, deflated.len + 40 * 1024);
+    defer gpa.free(longer);
+    @memset(longer, 0);
+    @memcpy(longer[0..deflated.len], deflated);
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    const w = try zw.beginRaw(.{ .entry = .{ .name = "a" } }, .{ .crc = @import("warp").crc32(0, plain), .size = plain.len, .compressed = longer.len });
+    try w.writeAll(longer);
+    try zw.end();
+    try zw.add(.{ .entry = .{ .name = "b" } }, "data");
+    try zw.finish("");
+
+    var in: std.Io.Reader = .fixed(out.written());
+    var st: hold.zip.Stream = .init(gpa, &in, &.{}, .{});
+    defer st.deinit();
+    try std.testing.expectEqualStrings("a", (try st.next()).?.entry.name);
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings(plain, buf[0..try st.contents().readSliceShort(&buf)]);
+    try std.testing.expectEqualStrings("b", (try st.next()).?.entry.name);
+    try std.testing.expectEqual(null, try st.next());
+}
