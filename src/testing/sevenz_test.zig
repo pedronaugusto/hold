@@ -2,6 +2,7 @@
 const std = @import("std");
 const hold = @import("../hold.zig");
 const testdata = @import("testdata");
+const aegis = @import("aegis");
 
 fn case(name: []const u8) []const u8 {
     for (testdata.sevenz) |c| if (std.mem.eql(u8, c.name, name)) return c.archive;
@@ -157,4 +158,23 @@ test "7z: a changed BCJ2 call stream fails its entry as corrupt" {
     defer archive.deinit();
     var out: [32 * 1024]u8 = undefined;
     try std.testing.expectError(error.CorruptStream, readAll(&archive, archive.entries()[0], &out));
+}
+
+test "7z: an entry past others that fail to decode is Corrupt, and err says how they failed" {
+    const gpa = std.testing.allocator;
+    var password: aegis.SecretBytes = try .init(gpa, 5);
+    defer password.deinit(gpa);
+    try password.replace("wrong");
+    var diagnostic: hold.Diagnostic = .{};
+    var archive = try hold.sevenz.Archive.open(gpa, .{ .memory = case("sevenz/7zz-aes-deflate.7z") }, .{ .password = &password, .diagnostic = &diagnostic });
+    defer archive.deinit();
+    // The last of the folder's five.
+    var last: ?hold.sevenz.Item = null;
+    for (archive.entries()) |it| {
+        if (it.folder != null) last = it;
+    }
+    try std.testing.expectEqual(@as(u32, 4), last.?.stream);
+    try std.testing.expectError(error.Corrupt, archive.contents(last.?, &.{}));
+    try std.testing.expectEqual(hold.Diagnostic.Reason.codec, diagnostic.reason);
+    try std.testing.expectEqual(@as(?hold.sevenz.Archive.Error, error.WrongPassword), archive.err());
 }

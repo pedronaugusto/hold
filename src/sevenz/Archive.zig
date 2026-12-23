@@ -388,7 +388,15 @@ pub fn contents(a: *Archive, item: Item, buffer: []u8) ContentsError!*Io.Reader 
         c.open(a, &a.streams, a.pack_starts, folder) catch |e| return a.contentsOpenError(e, item);
     }
     const f = &a.streams.folders[folder];
-    c.skipTo(&a.streams, f, item.stream) catch return if (c.canceled()) error.Canceled else a.failEntry(item, .codec, error.Corrupt);
+    c.skipTo(&a.streams, f, item.stream) catch return switch (c.failure(null)) {
+        error.Canceled => error.Canceled,
+        // The archive's input: the output stopped at a place not known.
+        error.ReadFailed => {
+            c.close();
+            return error.ReadFailed;
+        },
+        else => a.failEntry(item, .codec, error.Corrupt),
+    };
     const last = item.stream + 1 == f.streams;
     c.entry = if (last) .init(c.out, item.entry.size, item.crc, buffer) else .initPart(c.out, item.entry.size, item.crc, buffer);
     c.entry_open = true;
@@ -397,11 +405,11 @@ pub fn contents(a: *Archive, item: Item, buffer: []u8) ContentsError!*Io.Reader 
 }
 
 /// What was wrong with the last entry's contents, behind its reader's
-/// `ReadFailed`; null when it was the archive's input.
+/// `ReadFailed`, or with an entry before it, behind `contents`'s `Corrupt`;
+/// null when it was the archive's input.
 pub fn err(a: *const Archive) ?Error {
     const c = a.cursor orelse return null;
-    if (!c.entry_open) return null;
-    return switch (c.failure(&c.entry)) {
+    return switch (c.failure(if (c.entry_open) &c.entry else null)) {
         error.ReadFailed => null,
         else => |e| e,
     };
