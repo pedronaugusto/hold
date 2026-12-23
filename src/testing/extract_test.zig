@@ -543,3 +543,28 @@ test "a failed extraction's diagnostic names the entry, counted from zero, and w
     try std.testing.expectEqual(@as(u64, 1), diagnostic.entry);
     try std.testing.expectEqual(Reason.crc_mismatch, diagnostic.reason);
 }
+
+test "a zip link whose target is longer than any path is refused without its contents held" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const zeros = try gpa.alloc(u8, 4 << 20);
+    defer gpa.free(zeros);
+    @memset(zeros, 0);
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    // A symbolic link by its attributes, its contents a file's.
+    try zw.add(.{ .entry = .{ .name = "l" }, .method = .deflate, .external = 0o120777 << 16 }, zeros);
+    try zw.finish("");
+    for ([_]hold.Extract.Links{ .contained, .refuse, .any_unsafe }) |links| {
+        var archive = try hold.zip.Archive.open(gpa, .{ .memory = out.written() }, .{});
+        defer archive.deinit();
+        var counting: shakedown.alloc.Counting = .init(gpa);
+        var diagnostic: hold.Diagnostic = .{};
+        try std.testing.expectError(error.UnsafeLink, hold.extract(std.testing.io, counting.allocator(), tmp.dir, .{ .zip = &archive }, .{ .links = links, .diagnostic = &diagnostic }));
+        try std.testing.expectEqual(hold.Diagnostic.Reason.unsafe_link, diagnostic.reason);
+        try std.testing.expect(counting.peak_bytes < 2 << 20);
+    }
+}

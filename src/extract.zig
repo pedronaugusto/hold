@@ -576,8 +576,9 @@ const Walk = struct {
     zip_contents: ZipArchive.Contents = undefined,
     zip_open: bool = false,
     local_extra: std.ArrayList(u8) = .empty,
-    /// A zip symbolic link's target, read from its contents.
-    link_buffer: std.ArrayList(u8) = .empty,
+    /// A symbolic link's target, read from its contents: one byte past the
+    /// longest shows a longer one.
+    link_buffer: [name_.max_len + 1]u8 = undefined,
     /// The next 7z item.
     sevenz_next: usize = 0,
     gpa: Allocator = undefined,
@@ -592,7 +593,6 @@ const Walk = struct {
     fn deinit(w: *Walk) void {
         if (w.zip_open) w.zip_contents.deinit();
         w.local_extra.deinit(w.gpa);
-        w.link_buffer.deinit(w.gpa);
     }
 
     fn next(w: *Walk, io: Io, gpa: Allocator, options: Options) Error!?Item {
@@ -608,7 +608,7 @@ const Walk = struct {
             .zip_stream => |s| {
                 const r = (s.next() catch |err| return mapStream(err)) orelse return null;
                 var item: Item = .{ .entry = r.entry, .contents = s.contents() };
-                if (r.entry.kind == .symlink) item.link_contents = try w.readLink(s.contents(), options);
+                if (r.entry.kind == .symlink) item.link_contents = try w.readLink(r.entry, s.contents(), options);
                 return item;
             },
             .zip => |a| {
@@ -630,7 +630,7 @@ const Walk = struct {
                     a.contents(&w.zip_contents, r, &.{}, .{ .password = options.password }) catch |err| return mapContents(err);
                     w.zip_open = true;
                     item.contents = w.zip_contents.reader();
-                    if (r.entry.kind == .symlink) item.link_contents = try w.readLink(item.contents.?, options);
+                    if (r.entry.kind == .symlink) item.link_contents = try w.readLink(r.entry, item.contents.?, options);
                 }
                 return item;
             },
@@ -642,23 +642,24 @@ const Walk = struct {
                 var item: Item = .{ .entry = it.entry, .contents = null, .anti = it.anti };
                 if (it.anti) return item;
                 item.contents = a.contents(it, &.{}) catch |err| return mapSevenz(err);
-                if (it.entry.kind == .symlink) item.link_contents = try w.readLink(item.contents.?, options);
+                if (it.entry.kind == .symlink) item.link_contents = try w.readLink(it.entry, item.contents.?, options);
                 return item;
             },
         }
     }
 
-    /// A zip link's target: its contents, bounded as a header is.
-    fn readLink(w: *Walk, r: *Io.Reader, options: Options) Error![]const u8 {
-        w.link_buffer.clearRetainingCapacity();
-        var aw: Io.Writer.Allocating = .fromArrayList(w.gpa, &w.link_buffer);
-        defer w.link_buffer = aw.toArrayList();
-        _ = r.streamRemaining(&aw.writer) catch |err| switch (err) {
-            error.ReadFailed => return w.contentsError(options),
-            error.WriteFailed => return error.OutOfMemory,
-        };
-        if (aw.written().len > name_.max_len) return error.UnsafeLink;
-        return aw.written();
+    /// The target of link `e`, which zip and 7z keep as its contents: read
+    /// to their end, so checked as any are, and refused past the longest
+    /// path without being read whole.
+    fn readLink(w: *Walk, e: Entry, r: *Io.Reader, options: Options) Error![]const u8 {
+        // Refused whatever it says.
+        if (options.links == .refuse) return "";
+        const n = if (e.size > name_.max_len) w.link_buffer.len else r.readSliceShort(&w.link_buffer) catch return w.contentsError(options);
+        if (n > name_.max_len) {
+            Diagnostic.set(options.diagnostic, w.index, 0, .unsafe_link);
+            return error.UnsafeLink;
+        }
+        return w.link_buffer[0..n];
     }
 
     /// What a contents reader of any format fails with.
