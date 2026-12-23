@@ -38,6 +38,15 @@ pub fn fromFiletime(ticks: u64) Io.Timestamp {
     return windows_epoch.saturatingAdd(Span.fromRaw(ticks).saturatingMul(100)).toTimestamp();
 }
 
+/// `t`, or the nearest time a FILETIME that is set can hold: from its first
+/// tick, since zero says to leave a file's time as it is, to the last an
+/// i64 counts, in the year 30828.
+pub fn withinFiletime(t: Io.Timestamp) Io.Timestamp {
+    const first = fromFiletime(1);
+    const last = fromFiletime(std.math.maxInt(i64));
+    return .fromNanoseconds(std.math.clamp(t.nanoseconds, first.nanoseconds, last.nanoseconds));
+}
+
 /// A time as pax writes it: a sign, then the magnitude's whole seconds and
 /// the nanoseconds past them.
 pub const Parts = struct { negative: bool, whole: u96, nanos: u96 };
@@ -67,6 +76,20 @@ test "FILETIME's zero is 1601, its tick 100 ns" {
     try std.testing.expectEqual(@as(i96, -11_644_473_600), wholeSeconds(fromFiletime(0)));
     try std.testing.expectEqual(@as(i96, 0), wholeSeconds(fromFiletime(116_444_736_000_000_000)));
     try std.testing.expect(!isWhole(fromFiletime(116_444_736_000_000_001)));
+}
+
+test "a time out of FILETIME's range is its nearest" {
+    const at = fromSeconds(1_600_000_000);
+    try std.testing.expectEqual(at, withinFiletime(at));
+    try std.testing.expectEqual(fromFiletime(std.math.maxInt(i64)), withinFiletime(fromSeconds(std.math.maxInt(i64))));
+    try std.testing.expectEqual(fromFiletime(std.math.maxInt(i64)), withinFiletime(fromFiletime(std.math.maxInt(u64))));
+    try std.testing.expectEqual(fromFiletime(1), withinFiletime(fromFiletime(0)));
+    try std.testing.expectEqual(fromFiletime(1), withinFiletime(fromSeconds(std.math.minInt(i64))));
+    // As Windows is given it: ticks of 100 ns since 1601, in an i64.
+    for ([_]i64{ std.math.minInt(i64), 0, std.math.maxInt(i64) }) |s| {
+        const ticks = @divFloor(withinFiletime(fromSeconds(s)).nanoseconds, 100) + 116_444_736_000_000_000;
+        try std.testing.expect(ticks > 0 and ticks <= std.math.maxInt(i64));
+    }
 }
 
 test "pax's parts both ways, before the epoch too" {

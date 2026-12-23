@@ -15,6 +15,7 @@ const Entry = @import("Entry.zig");
 const Limits = @import("Limits.zig");
 const Diagnostic = @import("Diagnostic.zig");
 const name_ = @import("name.zig");
+const time = @import("time.zig");
 const TarReader = @import("tar/Reader.zig");
 const ZipArchive = @import("zip/Archive.zig");
 const ZipStream = @import("zip/Stream.zig");
@@ -310,7 +311,7 @@ const Extraction = struct {
         }
         w.flush() catch return writeError(pending.cause());
         if (x.options.times) if (e.mtime) |t| {
-            try pending.file().setTimestamps(x.io, .{ .modify_timestamp = .{ .new = t }, .access_timestamp = .init(e.atime) });
+            try pending.file().setTimestamps(x.io, .{ .modify_timestamp = stamp(t), .access_timestamp = stamp(e.atime) });
         };
         // Read from the file itself, which its rename keeps.
         const id = try airlock.FileId.of(x.io, pending.file());
@@ -461,7 +462,7 @@ const Extraction = struct {
             const parent = try x.dirOf(split.dir, true);
             if (builtin.target.os.tag != .windows) try parent.setFilePermissions(x.io, split.base, permissions(x.dirMode(d.mode)), .{ .follow_symlinks = false });
             if (x.options.times) if (d.mtime) |t| {
-                try airlock.setTimes(x.io, parent, split.base, .{ .modify_timestamp = .{ .new = t } });
+                try airlock.setTimes(x.io, parent, split.base, .{ .modify_timestamp = stamp(t) });
             };
             try x.touch(d.path, d.entry);
         }
@@ -579,6 +580,13 @@ fn depth(path: []const u8) usize {
 fn splitPath(path: []const u8) struct { dir: []const u8, base: []const u8 } {
     const slash = std.mem.findScalarLast(u8, path, '/') orelse return .{ .dir = "", .base = path };
     return .{ .dir = path[0..slash], .base = path[slash + 1 ..] };
+}
+
+/// An entry's time as a file is given it: on Windows the nearest one a
+/// FILETIME holds, past which std has none to convert it to.
+fn stamp(t: ?Io.Timestamp) Io.File.SetTimestamp {
+    const at = t orelse return .unchanged;
+    return .{ .new = if (builtin.target.os.tag == .windows) time.withinFiletime(at) else at };
 }
 
 fn permissions(mode: u32) Io.File.Permissions {

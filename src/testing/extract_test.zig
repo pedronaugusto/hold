@@ -654,3 +654,20 @@ test "a tar link whose target is refused is refused at its entry, and one longer
     defer gpa.free(archive);
     try std.testing.expectError(error.UnsafeLink, extractTar(tmp.dir, archive, .{}));
 }
+
+test "a time past what Windows holds is given a file and a directory as the nearest it does" {
+    if (@import("builtin").target.os.tag != .windows) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_]i64{ -std.math.maxInt(i64), std.math.maxInt(i64) }) |s| {
+        const t = hold.Entry.seconds(s);
+        const archive = try tarOf(gpa, &.{
+            .{ .entry = .{ .name = "d/", .kind = .directory, .mtime = t } },
+            .{ .entry = .{ .name = "d/f", .mtime = t, .atime = t }, .contents = "data" },
+        });
+        defer gpa.free(archive);
+        const summary = try extractTar(tmp.dir, archive, .{});
+        try std.testing.expectEqual(@as(u64, 1), summary.files);
+    }
+}

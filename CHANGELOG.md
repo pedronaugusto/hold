@@ -54,6 +54,7 @@ follow [Semantic Versioning](https://semver.org/).
 - Extraction leaves a file where it is under a hard link to its own name.
 - Extraction refuses a symbolic link's target as its entry is read, before the entries after it, and under
   `.any_unsafe` too one longer than the longest path (`name.max_len`).
+- On Windows an entry's time outside what a FILETIME holds is set as the nearest one it does.
 
 ## [0.2.3] - 2026-12-20
 
