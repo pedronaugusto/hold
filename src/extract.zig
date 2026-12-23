@@ -406,9 +406,10 @@ const Extraction = struct {
             const id = x.written.get(l.target) orelse return x.fail(.unsafe_link, error.UnsafeLink);
             const from = splitPath(l.target);
             const to = splitPath(l.path);
-            // Room for both, so opening the second never closes the first.
+            // Room for both at once, so opening the second never closes the
+            // first.
             try x.reserve(depth(from.dir) + depth(to.dir));
-            const from_dir = try x.dirOf(from.dir, false);
+            const from_dir = try x.openPath(from.dir, false);
             // The name still holds the file written there, the link itself
             // asked and never followed: a link (which `hardLink` would link
             // itself), a directory, or any other file is refused, whatever
@@ -418,7 +419,7 @@ const Extraction = struct {
                 else => |other| return other,
             };
             if (there == null or !there.?.eql(id)) return x.fail(.unsafe_link, error.UnsafeLink);
-            const to_dir = try x.dirOf(to.dir, true);
+            const to_dir = try x.openPath(to.dir, true);
             to_dir.deleteFile(x.io, to.base) catch |err| switch (err) {
                 error.FileNotFound => {},
                 else => |other| return other,
@@ -455,11 +456,18 @@ const Extraction = struct {
     /// opened a component at a time from its nearest opened ancestor and
     /// never through a link: a component that is a link, or a file, is
     /// `error.ThroughLink`. Every directory opened stays in `opened`, which
-    /// closes it: the caller is lent it.
+    /// closes it: the caller is lent it, until the next call.
     fn dirOf(x: *Extraction, path: []const u8, create: bool) Error!Io.Dir {
-        if (path.len == 0) return x.root.get();
         if (x.opened.get(path)) |d| return d;
         try x.reserve(depth(path));
+        return x.openPath(path, create);
+    }
+
+    /// `dirOf` within the room already reserved: it closes none, so a
+    /// caller that reserved for two directories holds both.
+    fn openPath(x: *Extraction, path: []const u8, create: bool) Error!Io.Dir {
+        if (path.len == 0) return x.root.get();
+        if (x.opened.get(path)) |d| return d;
         // The nearest ancestor already open.
         var d = x.root.get();
         var pos: usize = 0;

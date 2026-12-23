@@ -568,3 +568,32 @@ test "a zip link whose target is longer than any path is refused without its con
         try std.testing.expect(counting.peak_bytes < 2 << 20);
     }
 }
+
+/// `n` directories of the name `c`, each in the one before: `c/c/`.
+fn nested(comptime c: u8, comptime n: usize) *const [2 * n]u8 {
+    comptime {
+        var path: [2 * n]u8 = @splat('/');
+        for (0..n) |i| path[2 * i] = c;
+        const done = path;
+        return &done;
+    }
+}
+
+test "a hard link between two deep directories links the file it names" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Each directory's ancestors are more than half of those kept open.
+    const a = nested('a', 33);
+    const b = nested('b', 33);
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = a ++ "x" }, .contents = "right" },
+        .{ .entry = .{ .name = b ++ "x" }, .contents = "wrong" },
+        .{ .entry = .{ .name = b ++ "y", .kind = .hardlink, .link = a ++ "x" } },
+    });
+    defer gpa.free(archive);
+    const summary = try extractTar(tmp.dir, archive, .{});
+    try std.testing.expectEqual(@as(u64, 1), summary.links);
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("right", try readFile(tmp.dir, b ++ "y", &buf));
+}
