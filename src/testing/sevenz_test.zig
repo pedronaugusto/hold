@@ -231,6 +231,36 @@ test "7z: an entry past others that fail to decode is Corrupt, and err says how 
     try std.testing.expectEqual(@as(?hold.sevenz.Archive.Error, error.WrongPassword), archive.err());
 }
 
+test "7z: an input that fails before the entry asked for is ReadFailed, and the entry reads after it" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.7z", .data = case("sevenz/7zz-deflate.7z") });
+    const file = try tmp.dir.openFile(io, "a.7z", .{});
+    defer file.close(io);
+    const fio = try shakedown.FaultIo.init(gpa, io, .{});
+    defer fio.deinit();
+    var file_buffer: [4096]u8 = undefined;
+    var fr = file.reader(fio.io(), &file_buffer);
+    var archive = try hold.sevenz.Archive.open(io, gpa, .{ .file = &fr }, .{});
+    defer archive.deinit();
+    var last: ?hold.sevenz.Item = null;
+    for (archive.entries()) |it| {
+        if (it.folder != null) last = it;
+    }
+    try std.testing.expect(last.?.stream != 0);
+    // The second read of the packed stream: its decoder is made, and the
+    // entries before the last are being passed over.
+    try fio.setPlan(&.{.{ .at = .{ .nth = .{ .call = .fileReadPositional, .n = 2 } }, .fault = .{ .fail = error.InputOutput } }});
+    try std.testing.expectError(error.ReadFailed, archive.contents(last.?, &.{}));
+    try std.testing.expectEqual(@as(usize, 1), fio.fired().len);
+    try std.testing.expectEqual(@as(?hold.sevenz.Archive.Error, null), archive.err());
+    var out: [64 * 1024]u8 = undefined;
+    const got = try readAll(&archive, last.?, &out);
+    try std.testing.expectEqual(last.?.entry.size, got.len);
+}
+
 /// Opens the 7z of `contents` and `header`, at most `entries` allowed.
 fn openHand(contents: []const u8, header: []const u8, entries: u64) !void {
     const gpa = std.testing.allocator;
