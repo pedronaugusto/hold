@@ -4,6 +4,7 @@
 //! bytes that remain before anything is allocated for it.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const aegis = @import("aegis");
 const Limits = @import("../Limits.zig");
 
 pub const signature = "7z\xbc\xaf\x27\x1c";
@@ -83,6 +84,8 @@ pub const Folder = struct {
     packed_ins: []const u32,
     /// Each out-stream's unpacked size.
     sizes: []const u64 = &.{},
+    /// The out-stream no bind pair consumes: the folder's output.
+    main_out: u32,
     crc: ?u32 = null,
     /// Its first packed stream, in `Streams.pack_sizes`.
     first_pack: u32 = 0,
@@ -91,21 +94,8 @@ pub const Folder = struct {
     streams: u32 = 1,
     first_stream: u32 = 0,
 
-    /// The out-stream no bind pair consumes: the folder's output.
-    pub fn mainOut(f: *const Folder) u32 {
-        var total: u32 = 0;
-        for (f.coders) |c| total += c.outs;
-        var o: u32 = 0;
-        while (o < total) : (o += 1) {
-            for (f.binds) |b| {
-                if (b.out == o) break;
-            } else return o;
-        }
-        unreachable; // unreachable: `parseFolder` checked one out-stream is unbound
-    }
-
     pub fn size(f: *const Folder) u64 {
-        return f.sizes[f.mainOut()];
+        return f.sizes[f.main_out];
     }
 };
 
@@ -151,9 +141,12 @@ pub const Error = error{
     OutOfMemory,
 };
 
-/// 7-Zip's own bounds on a folder: coders and their streams.
+/// 7-Zip's own bounds on a folder: its coders, and the in-streams and the
+/// out-streams of them all.
 const max_coders = 64;
 const max_streams = 64;
+/// Which of a folder's in-streams, or out-streams, are bound.
+const StreamSet = std.StaticBitSet(max_streams);
 /// The packed streams, and the coders, an entry's own folder may take where
 /// `Limits.entries` is reached: BCJ2 over three compressed streams, each
 /// of the four packed ones encrypted, is eight coders.
@@ -271,7 +264,6 @@ pub const Parser = struct {
             try p.unpackInfo(&s);
             t = try p.number();
         }
-        try checkFolders(&s);
         if (t == id.substreams_info) {
             try p.substreams(&s);
             t = try p.number();
@@ -360,45 +352,42 @@ pub const Parser = struct {
             if (flags & 0x20 != 0) c.props = try p.take(try p.number());
             ins += c.ins;
             outs += c.outs;
+            if (ins > max_streams or outs > max_streams) return error.Invalid;
         }
         if (outs == 0 or ins < outs - 1) return error.Invalid;
         p.outs += outs;
         try p.within(p.outs, streams_per_entry);
+        // Each in-stream and out-stream bound at most once, so one
+        // out-stream is left.
+        var bound_ins: StreamSet = .empty;
+        var bound_outs: StreamSet = .empty;
         const binds = try p.arena.alloc(Bind, outs - 1);
         for (binds) |*b| {
             const i = try p.number();
             const o = try p.number();
             if (i >= ins or o >= outs) return error.Invalid;
             b.* = .{ .in = @intCast(i), .out = @intCast(o) };
+            if (bound_ins.isSet(b.in) or bound_outs.isSet(b.out)) return error.Invalid;
+            bound_ins.set(b.in);
+            bound_outs.set(b.out);
         }
-        // Each in-stream and out-stream bound at most once.
-        for (binds, 0..) |b, i| for (binds[i + 1 ..]) |c| {
-            if (b.in == c.in or b.out == c.out) return error.Invalid;
-        };
         const packed_count = ins - (outs - 1);
         const packed_ins = try p.arena.alloc(u32, packed_count);
         if (packed_count == 1) {
-            packed_ins[0] = unboundIn(binds, ins) orelse return error.Invalid;
+            packed_ins[0] = firstUnbound(bound_ins);
         } else for (packed_ins) |*v| {
             const i = try p.number();
             if (i >= ins) return error.Invalid;
-            for (binds) |b| if (b.in == i) return error.Invalid;
             v.* = @intCast(i);
+            if (bound_ins.isSet(v.*)) return error.Invalid;
         }
-        return .{ .coders = coders, .binds = binds, .packed_ins = packed_ins };
+        return .{ .coders = coders, .binds = binds, .packed_ins = packed_ins, .main_out = firstUnbound(bound_outs) };
     }
 
-    fn unboundIn(binds: []const Bind, ins: u32) ?u32 {
-        var i: u32 = 0;
-        while (i < ins) : (i += 1) {
-            if (!boundIn(binds, i)) return i;
-        }
-        return null;
-    }
-
-    fn boundIn(binds: []const Bind, in: u32) bool {
-        for (binds) |b| if (b.in == in) return true;
-        return false;
+    /// The first stream not in `bound`, of a folder that has one more than
+    /// are bound.
+    fn firstUnbound(bound: StreamSet) u32 {
+        return @intCast(bound.complement().findFirstSet() orelse aegis.assert.never("one stream fewer than there are is bound"));
     }
 
     /// The defaults when a header has no SubStreamsInfo: one substream a
@@ -478,23 +467,6 @@ pub const Parser = struct {
         }
         s.stream_sizes = sizes;
         s.stream_crcs = crcs;
-    }
-
-    /// Each folder's coders form what the format allows: one unbound
-    /// out-stream, and the packed streams in range.
-    fn checkFolders(s: *Streams) Error!void {
-        for (s.folders) |*f| {
-            var outs: u32 = 0;
-            for (f.coders) |c| outs += c.outs;
-            var unbound: u32 = 0;
-            var o: u32 = 0;
-            while (o < outs) : (o += 1) {
-                for (f.binds) |b| {
-                    if (b.out == o) break;
-                } else unbound += 1;
-            }
-            if (unbound != 1) return error.Invalid;
-        }
     }
 
     // -----------------------------------------------------------------

@@ -518,9 +518,8 @@ pub const Cursor = struct {
         };
         for (f.coders) |cd| if (cd.id == coder.bcj2 and cd.ins != 4) return error.Invalid;
         errdefer c.close();
-        const main = f.mainOut();
         // A decoder that reads its input as it starts, canceled there.
-        const top = c.output(a, s, starts, f, main, 0) catch |e| return if (c.canceled()) error.Canceled else e;
+        const top = c.output(a, s, starts, f, f.main_out, 0) catch |e| return if (c.canceled()) error.Canceled else e;
         c.out = top.reader;
         c.folder = index;
     }
@@ -542,7 +541,7 @@ pub const Cursor = struct {
             st.decoder = .{ .bcj2 = .init(.{ .main = ins[0].reader, .call = ins[1].reader, .jump = ins[2].reader, .range = ins[3].reader }, &st.staging, f.sizes[o]) };
         } else try c.stage(a, st, cd, ins[0].reader, ins[0].len, f.sizes[o]);
         c.len += 1;
-        const expected = if (o == f.mainOut()) f.crc else null;
+        const expected = if (o == f.main_out) f.crc else null;
         st.checked = .init(st.reader(), f.sizes[o], expected, &st.buffer);
         return .{ .reader = &st.checked.interface, .len = f.sizes[o] };
     }

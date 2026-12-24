@@ -69,6 +69,8 @@ follow [Semantic Versioning](https://semver.org/).
 - A directory an archive names more than once is given its last entry's permissions and time.
 - A tar entry or a 7z substream of any declared length is passed over from any place in the reader's buffer, on
   32-bit targets too.
+- A 7z folder of more than 64 in-streams or out-streams, all its coders' together as 7-Zip counts them, is
+  `error.Invalid`: 64 to a coder were taken, and `sevenz.Archive.open` compared them all with each other.
 - `sevenz.Archive.err` says how an entry before the one asked for failed, where `contents` is `error.Corrupt`; an
   input that failed there is `error.ReadFailed`.
 - An encrypted 7z's key is derived once for all the folders of one salt and rounds, as 7-Zip writes them, and kept

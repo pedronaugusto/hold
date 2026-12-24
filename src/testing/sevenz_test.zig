@@ -295,6 +295,25 @@ test "7z: a header's folders, substreams, packed streams and coders are held to 
     try std.testing.expectError(error.LimitExceeded, openHand("", "\x01\x04\x06\x00\x28\x09" ++ ones, 4));
 }
 
+test "7z: a folder's streams are held to 7-Zip's bound, of all its coders together" {
+    // Copy coders of `n` in-streams and `n` out-streams each, every
+    // out-stream but the last bound to the in-stream of its number.
+    const folderOf = struct {
+        fn of(comptime coders: u8, comptime n: u8) []const u8 {
+            return comptime blk: {
+                var f: []const u8 = "\x01\x04\x06\x00\x01\x09\x01\x00\x07\x0b\x01\x00" ++ &[_]u8{coders};
+                for (0..coders) |_| f = f ++ &[_]u8{ 0x11, 0x00, n, n };
+                const outs = coders * n;
+                for (0..outs - 1) |i| f = f ++ &[_]u8{ i, i };
+                const sizes: [outs]u8 = @splat(1);
+                break :blk f ++ "\x0c" ++ sizes ++ "\x00\x00\x00";
+            };
+        }
+    }.of;
+    try openHand("a", folderOf(2, 32), 1 << 20);
+    try std.testing.expectError(error.Invalid, openHand("a", folderOf(2, 33), 1 << 20));
+}
+
 test "7z: a header record given twice is refused, but for those passed over" {
     // `hand_header`, its records apart.
     const streams = "\x01\x04\x06\x00\x01\x09\x03\x00\x07\x0b\x01\x00\x01\x01\x00\x0c\x03\x00\x08";
