@@ -459,7 +459,7 @@ fn entry(r: *Reader, at: u64, flag: u8, header_size: u64) NextError!Entry {
     }
 
     e.kind = switch (flag) {
-        0, '0', '7' => if (d == .v7 and e.name.len != 0 and e.name[e.name.len - 1] == '/') .directory else .file,
+        0, '0', '7' => .file,
         '1' => .hardlink,
         '2' => .symlink,
         '3' => .character_device,
@@ -471,18 +471,23 @@ fn entry(r: *Reader, at: u64, flag: u8, header_size: u64) NextError!Entry {
         // POSIX: an unknown typeflag is read as a regular file.
         else => .file,
     };
+    // A file whose name ends in `/` is a directory, as v7 writers mark one
+    // and some since that write a later dialect's header; libarchive reads
+    // it so in every dialect. An old GNU sparse file is one by its flag.
+    const by_name = e.kind == .file and flag != 'S' and std.mem.endsWith(u8, e.name, "/");
+    if (by_name) e.kind = .directory;
 
     // Which entries carry data after their header. A directory, a link or
     // a device carries none whatever its size field says, as libarchive
     // and Go read them (some writers put a size there); a GNU dump
-    // directory and a multi-volume continuation carry data no one reads,
-    // which is passed over.
+    // directory, a multi-volume continuation and a file that is a directory
+    // by its name carry data no one reads, which is passed over.
     const has_data = switch (e.kind) {
         .file => true,
         .hardlink => r.pax_seen,
         else => false,
     };
-    const stored = has_data or flag == 'D' or flag == 'M';
+    const stored = has_data or by_name or flag == 'D' or flag == 'M';
 
     const data_size = try r.paxSize(r.value("size"), at) orelse header_size;
     var logical = data_size;

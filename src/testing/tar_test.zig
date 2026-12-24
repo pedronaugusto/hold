@@ -81,6 +81,41 @@ test "pax sparse records on an entry without contents are passed over" {
     }
 }
 
+test "a file whose name ends in a slash is a directory in every dialect, its data passed over" {
+    const gpa = std.testing.allocator;
+    const Format = hold.tar.Writer.Format;
+    for ([_]Format{ .ustar, .gnu, .pax }) |format| {
+        for ("0\x00") |flag| {
+            var out: std.Io.Writer.Allocating = .init(gpa);
+            defer out.deinit();
+            var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{ .format = format });
+            try tw.add(.{ .entry = .{ .name = "dir/" } }, "");
+            try tw.add(.{ .entry = .{ .name = "odd/" } }, "data");
+            try tw.add(.{ .entry = .{ .name = "dir/f" } }, "file");
+            try tw.finish();
+            const bytes = out.written();
+            // The headers of `dir/`, and of `odd/` after it.
+            for ([_]usize{ 0, 512 }) |at| {
+                bytes[at + 156] = flag;
+                sumHeader(bytes, at);
+            }
+            var in: std.Io.Reader = .fixed(bytes);
+            var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{});
+            defer tr.deinit();
+            for ([_][]const u8{ "dir/", "odd/" }) |name| {
+                const d = (try tr.next()).?;
+                try std.testing.expectEqualStrings(name, d.name);
+                try std.testing.expectEqual(hold.Entry.Kind.directory, d.kind);
+                try std.testing.expectEqual(@as(u64, 0), d.size);
+            }
+            const f = (try tr.next()).?;
+            try std.testing.expectEqualStrings("dir/f", f.name);
+            var buf: [8]u8 = undefined;
+            try std.testing.expectEqualStrings("file", buf[0..try tr.contents().readSliceShort(&buf)]);
+        }
+    }
+}
+
 test "a pax length past an i64 is refused, an entry's size and a sparse file's" {
     const gpa = std.testing.allocator;
     const Record = hold.tar.Record;

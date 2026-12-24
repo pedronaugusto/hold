@@ -45,6 +45,8 @@ follow [Semantic Versioning](https://semver.org/).
   header is read where it starts.
 - `tar.Reader` interprets pax sparse records only for an entry that has contents: on a directory, a link or a
   device they are passed over.
+- `tar.Reader` reads a file whose name ends in `/` as a directory in every dialect, as libarchive does and as it did
+  in v7, and passes over any data it has.
 - `tar.Reader` refuses a pax `size`, `GNU.sparse.size` or `GNU.sparse.realsize` past what an i64 holds
   (`error.Invalid`), as it does a header's own size field.
 - `tar.Reader` reads a global pax header in one pass, keeping each key once with its last value: neither the
