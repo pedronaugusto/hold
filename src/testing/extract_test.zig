@@ -1,4 +1,4 @@
-//! Extraction, and the hostile-input rules (design §3) each with a test,
+//! Extraction, and the hostile-input rules (docs/design.md) each with a test,
 //! the published shapes among them.
 const std = @import("std");
 const hold = @import("../hold.zig");

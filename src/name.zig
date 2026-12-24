@@ -1,4 +1,4 @@
-//! The names an extraction writes (design §3.1): relative, `/`-separated
+//! The names an extraction writes (docs/design.md): relative, `/`-separated
 //! and normalized, every way out of the destination refused. Reading never
 //! rewrites a name; this is the separate check extraction makes.
 const std = @import("std");

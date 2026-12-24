@@ -169,7 +169,7 @@ pub const ContentsError = error{
     Invalid,
     /// The method is one warp has no decoder for yet.
     UnsupportedMethod,
-    /// ZipCrypto, PKWARE's strong encryption or AES-192 (design §0).
+    /// ZipCrypto, PKWARE's strong encryption or AES-192.
     UnsupportedEncryption,
     /// An AES entry and no password.
     PasswordRequired,

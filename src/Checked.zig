@@ -1,7 +1,7 @@
 //! An entry's decoded contents, held to what the archive declared: exactly
 //! `size` bytes, then the decoder's own end, and the CRC-32 the archive
 //! gives. A decoder that would give more is cut at the declared size and
-//! refused (design §3: every byte written was declared first).
+//! refused (docs/design.md, Hostile input: every byte written was declared first).
 const Checked = @This();
 
 const std = @import("std");

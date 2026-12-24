@@ -13,7 +13,7 @@ pub const Encryption = enum {
     none,
     /// WinZip AES, read with a password.
     aes,
-    /// Traditional PKWARE encryption: refused (design §0).
+    /// Traditional PKWARE encryption: refused.
     zipcrypto,
     /// PKWARE's strong encryption: refused.
     strong,

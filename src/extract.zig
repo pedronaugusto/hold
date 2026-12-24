@@ -1,5 +1,5 @@
 //! Extraction into a directory, for every format, with the hostile-input
-//! rules on (design §3): names checked, parents opened a component at a
+//! rules on (docs/design.md): names checked, parents opened a component at a
 //! time without following links, files written through airlock (a temp
 //! beside the name, published by rename, `batch_len` at a time under one
 //! barrier; or in place, the fast mode), links created after every file (a hard one before a

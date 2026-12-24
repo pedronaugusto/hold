@@ -1,5 +1,5 @@
 //! What an archive may declare before hold refuses it: every length is
-//! checked against these before anything is allocated for it (design §3).
+//! checked against these before anything is allocated for it (docs/design.md, Hostile input).
 //! The defaults refuse only what no real archive needs.
 const aegis = @import("aegis");
 
