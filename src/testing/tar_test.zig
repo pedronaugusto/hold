@@ -161,7 +161,7 @@ test "a sparse map in the data is read from an input with no buffer" {
     try std.testing.expectEqual(@as(?hold.Entry, null), try tr.next());
 }
 
-test "a file whose name ends in a slash is a directory in every dialect, its data passed over" {
+test "a file whose name ends in a slash is a directory in every dialect, without data whatever its size says" {
     const gpa = std.testing.allocator;
     const Format = hold.tar.Writer.Format;
     for ([_]Format{ .ustar, .gnu, .pax }) |format| {
@@ -170,11 +170,13 @@ test "a file whose name ends in a slash is a directory in every dialect, its dat
             defer out.deinit();
             var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{ .format = format });
             try tw.add(.{ .entry = .{ .name = "dir/" } }, "");
-            try tw.add(.{ .entry = .{ .name = "odd/" } }, "data");
+            try tw.add(.{ .entry = .{ .name = "odd/" } }, "");
             try tw.add(.{ .entry = .{ .name = "dir/f" } }, "file");
             try tw.finish();
             const bytes = out.written();
-            // The headers of `dir/`, and of `odd/` after it.
+            // The headers of `dir/`, and of `odd/` after it, whose size field
+            // counts data the archive does not have.
+            @memcpy(bytes[512 + 124 ..][0..11], "00000000001");
             for ([_]usize{ 0, 512 }) |at| {
                 bytes[at + 156] = flag;
                 sumHeader(bytes, at);
@@ -192,6 +194,7 @@ test "a file whose name ends in a slash is a directory in every dialect, its dat
             try std.testing.expectEqualStrings("dir/f", f.name);
             var buf: [8]u8 = undefined;
             try std.testing.expectEqualStrings("file", buf[0..try tr.contents().readSliceShort(&buf)]);
+            try std.testing.expectEqual(@as(?hold.Entry, null), try tr.next());
         }
     }
 }
