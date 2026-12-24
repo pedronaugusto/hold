@@ -2,8 +2,8 @@
 
 hold reads and writes archives in Zig: tar (v7, ustar, pax and GNU, sparse
 files included) both ways, zip both ways, and 7z for reading. It streams one
-entry at a time over `std.Io.Reader` and `std.Io.Writer` and never holds a
-whole archive or a whole entry. Compression comes from
+entry at a time over `std.Io.Reader` and `std.Io.Writer`, so neither a whole
+archive nor a whole entry has to fit in memory. Compression comes from
 [warp](https://github.com/pedronaugusto/warp), and extraction writes files
 through [airlock](https://github.com/pedronaugusto/airlock), with the
 hostile-input rules on by default.
@@ -78,8 +78,8 @@ hostile-input rules.
   the hostile-input rules on: names checked, no write through a link,
   links last and only inside, specials refused, permissions as Python's
   `data` filter, a total bound, files through airlock: published by
-  rename, or in place at `level = .none` (the fast mode, as libarchive
-  writes).
+  rename, or in place at `level = .none` (the fast mode, where a crash may
+  leave part of a file under its name).
 
 ## Built with
 
@@ -94,11 +94,10 @@ by [preflight](https://github.com/pedronaugusto/preflight).
 
 `bay test` runs the suite, the fuzz targets over their corpora and the
 example. `bay parsers --fuzz` fuzzes every parser. The interop corpus under
-`testdata/` was written by the rivals' own tools, and every archive in it must
-read to the entries and bytes libarchive reads (testdata/README.md). The
-rivals' side (the programs that wrote the corpus, GNU tar, libarchive,
-Python, Go and 7-Zip reading what hold writes, and the benchmark comparison
-against libarchive and Go) lives in a separate comparison repository.
+`testdata/` holds archives that other tools wrote, and every one must read to
+the entries and bytes libarchive reads, but where hold reads one otherwise on
+purpose, which a file beside it records (testdata/README.md names the tools,
+their versions and the reasons).
 
 `bay bench` times reading and writing tar, zip and 7z through shakedown.
 
