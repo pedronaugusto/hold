@@ -228,18 +228,36 @@ pub const Contents = struct {
         if (c.failure != null) return error.ReadFailed;
         if (c.ended) return error.EndOfStream;
         const room = if (c.descriptor) Limits.left(c.owner.options.limits.entry, c.size) else c.expected_size - c.size;
+        // A writer that is full may be one of just the contents' length: the
+        // end is looked for before it is asked for room it cannot have.
+        if (w.unusedCapacityLen() == 0) {
+            _ = c.decoder.reader().peekByte() catch |e| return switch (e) {
+                error.EndOfStream => c.finish(),
+                error.ReadFailed => c.undecoded(),
+            };
+            if (room == 0) return c.tooLong();
+        }
         const out = limit.min(.limited64(room +| 1)).slice(try w.writableSliceGreedy(1));
-        const n = c.decoder.reader().readSliceShort(out) catch {
-            if (c.bounded.failure != null and !c.descriptor) return c.fail(error.Truncated);
-            if (c.decoder.failure()) |e| return c.fail(e);
-            return error.ReadFailed;
-        };
+        const n = c.decoder.reader().readSliceShort(out) catch return c.undecoded();
         if (n == 0) return c.finish();
-        if (n > room) return c.fail(if (c.descriptor) error.LimitExceeded else error.SizeMismatch);
+        if (n > room) return c.tooLong();
         c.crc.update(out[0..n]);
         c.size += n;
         w.advance(n);
         return n;
+    }
+
+    /// The decoder's failure, by what was wrong with the entry.
+    fn undecoded(c: *Contents) error{ReadFailed} {
+        if (c.bounded.failure != null and !c.descriptor) return c.fail(error.Truncated);
+        if (c.decoder.failure()) |e| return c.fail(e);
+        return error.ReadFailed;
+    }
+
+    /// More contents than the header's size, or than `Limits.entry` where
+    /// it gives none.
+    fn tooLong(c: *Contents) error{ReadFailed} {
+        return c.fail(if (c.descriptor) error.LimitExceeded else error.SizeMismatch);
     }
 
     /// The decoder's end: the descriptor, when the entry has one, then

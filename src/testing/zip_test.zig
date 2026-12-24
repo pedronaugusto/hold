@@ -407,6 +407,45 @@ test "a data descriptor of eight-byte sizes reads without a ZIP64 field in the l
     try std.testing.expectEqual(null, try st.next());
 }
 
+test "contents read forward fill a buffer of just their size, and none for an empty entry" {
+    const gpa = std.testing.allocator;
+    const plain = "contents, contents, contents";
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    for ([_]hold.zip.Method{ .stored, .deflate, .zstd }) |method| try zw.add(.{ .entry = .{ .name = "a" }, .method = method }, plain);
+    try zw.add(.{ .entry = .{ .name = "a" } }, "");
+    // Its size known only after it.
+    for ([_]hold.zip.Method{ .deflate, .zstd }) |method| {
+        const w = try zw.begin(.{ .entry = .{ .name = "a" }, .method = method });
+        try w.writeAll(plain);
+        try zw.end();
+    }
+    try zw.finish("");
+
+    var in: std.Io.Reader = .fixed(out.written());
+    var st: hold.zip.Stream = .init(gpa, &in, &.{}, .{});
+    defer st.deinit();
+    for ([_][]const u8{ plain, plain, plain, "", plain, plain }) |want| {
+        _ = (try st.next()).?;
+        var buf: [plain.len]u8 = undefined;
+        var w: std.Io.Writer = .fixed(buf[0..want.len]);
+        try std.testing.expectEqual(want.len, try st.contents().streamRemaining(&w));
+        try std.testing.expectEqualStrings(want, w.buffered());
+    }
+    try std.testing.expectEqual(null, try st.next());
+
+    // One byte short of the contents, the buffer is what fails.
+    in = .fixed(out.written());
+    var again: hold.zip.Stream = .init(gpa, &in, &.{}, .{});
+    defer again.deinit();
+    _ = (try again.next()).?;
+    var buf: [plain.len - 1]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try std.testing.expectError(error.WriteFailed, again.contents().streamRemaining(&w));
+}
+
 test "an entry whose compressed size runs past its stream's end is passed over whole, read forward" {
     const gpa = std.testing.allocator;
     const plain = "contents, contents, contents";
