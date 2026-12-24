@@ -352,7 +352,7 @@ test "an entry's local extra fields are read where the central record has others
     try zw.finish("");
     var archive = try hold.zip.Archive.open(gpa, .{ .memory = out.written() }, .{});
     defer archive.deinit();
-    const record = archive.entries()[0];
+    const record = archive.find("a").?;
     try std.testing.expectEqualStrings("", record.extra);
     var extra: std.ArrayList(u8) = .empty;
     defer extra.deinit(gpa);
@@ -379,9 +379,10 @@ test "an entry with no memory for its central record writes nothing, and the nex
     try zw.finish("");
     var archive = try hold.zip.Archive.open(gpa, .{ .memory = out.written() }, .{});
     defer archive.deinit();
-    try std.testing.expectEqual(@as(usize, 2), archive.entries().len);
-    try std.testing.expectEqualStrings("a", archive.entries()[0].entry.name);
-    try std.testing.expectEqualStrings("c", archive.entries()[1].entry.name);
+    try std.testing.expectEqual(@as(u64, 2), archive.len());
+    var records = archive.iterate();
+    try std.testing.expectEqualStrings("a", records.next().?.entry.name);
+    try std.testing.expectEqualStrings("c", records.next().?.entry.name);
 }
 
 test "an entry whose method warp has no encoder for writes nothing, and the next one is the first" {
