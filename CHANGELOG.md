@@ -71,6 +71,8 @@ follow [Semantic Versioning](https://semver.org/).
   for every entry after it.
 - `tar.Writer` gives a hard link that carries contents a pax `size` record, which says to a reader that they
   follow; outside pax such a link is `error.Unrepresentable`.
+- `tar.Writer` writes a pax name, link or owner that is not UTF-8 under `hdrcharset=BINARY`, so a reader takes it
+  for the bytes it is and not for damaged UTF-8.
 - `tar.Writer` writes nothing of an entry it refuses as `error.Unrepresentable`, a GNU long name or link included.
 - A failed extraction's `Diagnostic` names its entry counted from zero, that of a link or a directory finished
   after the last entry too, and says why contents failed (`crc_mismatch`, `size_mismatch`, `authentication`,

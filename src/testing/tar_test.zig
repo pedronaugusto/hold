@@ -100,6 +100,37 @@ test "contents past the entry's size are TooLong, staged in the writer's buffer 
     }
 }
 
+test "a pax name, link or owner that is no UTF-8 reads back as bytes of no encoding" {
+    const gpa = std.testing.allocator;
+    for ([_]hold.Entry{
+        .{ .name = "caf\xe9" },
+        .{ .name = "a", .kind = .symlink, .link = "caf\xe9" },
+        .{ .name = "a", .uname = "ren\xe9" },
+        .{ .name = "a", .gname = "ren\xe9" },
+        .{ .name = "caf\xc3\xa9" },
+    }, 0..) |e, i| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+        try tw.add(.{ .entry = e }, "");
+        try tw.finish();
+        var in: std.Io.Reader = .fixed(out.written());
+        var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{});
+        defer tr.deinit();
+        const got = (try tr.next()).?;
+        try std.testing.expectEqualStrings(e.name, got.name);
+        try std.testing.expectEqualStrings(e.link, got.link);
+        try std.testing.expectEqualStrings(e.uname, got.uname);
+        try std.testing.expectEqualStrings(e.gname, got.gname);
+        // The last is UTF-8, which a pax header says by saying nothing.
+        try std.testing.expectEqual(@as(hold.Entry.Encoding, if (i == 4) .utf8 else .unspecified), got.encoding);
+        var records = tr.records();
+        var binary = false;
+        while (records.next()) |rec| binary = binary or std.mem.eql(u8, rec.key, "hdrcharset");
+        try std.testing.expectEqual(i != 4, binary);
+    }
+}
+
 test "a sparse map in the data is read from an input with no buffer" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;

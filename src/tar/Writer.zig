@@ -118,6 +118,7 @@ pub fn begin(w: *Writer, h: Header) BeginError!void {
     };
     // Drafted whole before any of it is written.
     var d: Draft = .{ .format = w.options.format };
+    d.charset(e);
     try w.draftNames(&d, h);
     try d.numbers(e, size);
     try d.times(h);
@@ -166,6 +167,15 @@ const Draft = struct {
     fn record(d: *Draft, key: []const u8, value: []const u8) void {
         d.records[d.n] = .{ .key = key, .value = value };
         d.n += 1;
+    }
+
+    /// A pax header's text is UTF-8 unless its first record says otherwise:
+    /// one says so where a name, link or owner is not.
+    fn charset(d: *Draft, e: Entry) void {
+        if (d.format != .pax) return;
+        for ([_][]const u8{ e.name, e.link, e.uname, e.gname }) |s| {
+            if (!text.validUtf8(s)) return d.record("hdrcharset", "BINARY");
+        }
     }
 
     /// uid, gid and size: octal where they fit, else a pax record (the
