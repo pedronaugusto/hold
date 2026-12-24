@@ -81,6 +81,25 @@ test "pax sparse records on an entry without contents are passed over" {
     }
 }
 
+test "contents past the entry's size are TooLong, staged in the writer's buffer or not" {
+    const gpa = std.testing.allocator;
+    var staging: [64]u8 = undefined;
+    for ([_][]u8{ &staging, &.{} }) |buffer| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var tw: hold.tar.Writer = .init(&out.writer, buffer, .{});
+        try tw.begin(.{ .entry = .{ .name = "a", .size = 4 } });
+        // Unstaged, the write itself is refused.
+        if (buffer.len == 0) {
+            try std.testing.expectError(error.WriteFailed, tw.contents().writeAll("five!"));
+            try std.testing.expectEqual(@as(?hold.tar.Writer.ContentsError, error.TooLong), tw.failure);
+        } else {
+            try tw.contents().writeAll("five!");
+            try std.testing.expectError(error.TooLong, tw.end());
+        }
+    }
+}
+
 test "a sparse map in the data is read from an input with no buffer" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;

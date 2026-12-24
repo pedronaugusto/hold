@@ -89,6 +89,9 @@ pub const BeginError = error{
 pub const EndError = error{
     /// Fewer contents than the entry's size.
     TooShort,
+    /// More contents than the entry's size, the last of them in the buffer
+    /// until now.
+    TooLong,
     WriteFailed,
 };
 
@@ -294,7 +297,7 @@ fn draftNames(w: *Writer, d: *Draft, h: Header) BeginError!void {
 /// Ends the current entry: its contents must all have been written.
 pub fn end(w: *Writer) EndError!void {
     aegis.assert.invariant(w.open, "end ends an open entry");
-    try w.drainStaged();
+    w.drainStaged() catch return w.failure orelse error.WriteFailed;
     if (w.left != 0) return error.TooShort;
     try w.zeros(w.pad);
     w.pad = 0;

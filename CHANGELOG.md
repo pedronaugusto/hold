@@ -15,6 +15,8 @@ follow [Semantic Versioning](https://semver.org/).
 - `sevenz.Archive.open` takes an `Io` first (`open(io, gpa, source, options)`), kept until `deinit`: deriving a key
   is canceled through it.
 - `sevenz.Archive.Cursor`, private, has no `key`: the archive keeps it.
+- `tar.Writer.EndError`, and `tar.Writer.FinishError` with it, have `TooLong`: contents past the entry's size that
+  were still in the writer's buffer, which `end` gave as `error.WriteFailed`.
 - `zip.Writer.EndError` has no `OutOfMemory`: `begin`, `beginRaw` and `add` take the memory of an entry's central
   record before they write any of it.
 
