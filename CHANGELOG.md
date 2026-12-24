@@ -15,6 +15,8 @@ follow [Semantic Versioning](https://semver.org/).
 - `sevenz.Archive.open` takes an `Io` first (`open(io, gpa, source, options)`), kept until `deinit`: deriving a key
   is canceled through it.
 - `sevenz.Archive.Cursor`, private, has no `key`: the archive keeps it.
+- `zip.Writer.EndError` has no `OutOfMemory`: `begin`, `beginRaw` and `add` take the memory of an entry's central
+  record before they write any of it.
 
 ### Fixed
 
@@ -37,6 +39,8 @@ follow [Semantic Versioning](https://semver.org/).
   short of the header's size, or an output that fails.
 - `zip.Writer.end` is `error.TooShort` for a zstd entry short of the header's size too, where it was
   `error.WriteFailed`.
+- `zip.Writer` short of memory writes nothing of the entry (`error.OutOfMemory`), so the archive goes on with the
+  next one, where its directory could keep half a record.
 - `zip.Writer.begin` with a method warp has no encoder for writes nothing (`error.UnsupportedMethod`), so the
   archive goes on with the next entry.
 - `zip.Writer` refuses an entry whose `zip64` is `.never` where its offset in the archive needs ZIP64

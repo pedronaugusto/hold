@@ -341,6 +341,31 @@ test "a zip writer is released after an entry that failed, wherever it did" {
     }
 }
 
+test "an entry with no memory for its central record writes nothing, and the next one follows the last" {
+    const gpa = std.testing.allocator;
+    const long: [4000]u8 = @splat('n');
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var failing: std.testing.FailingAllocator = .init(gpa, .{});
+    var zw: hold.zip.Writer = .init(failing.allocator(), &out.writer, .{});
+    defer zw.deinit();
+    try zw.add(.{ .entry = .{ .name = "a" } }, "one");
+    const len = out.written().len;
+    failing.fail_index = failing.alloc_index;
+    failing.resize_fail_index = failing.resize_index;
+    try std.testing.expectError(error.OutOfMemory, zw.add(.{ .entry = .{ .name = &long }, .method = .stored, .comment = &long }, "two"));
+    try std.testing.expectEqual(len, out.written().len);
+    failing.fail_index = std.math.maxInt(usize);
+    failing.resize_fail_index = std.math.maxInt(usize);
+    try zw.add(.{ .entry = .{ .name = "c" } }, "three");
+    try zw.finish("");
+    var archive = try hold.zip.Archive.open(gpa, .{ .memory = out.written() }, .{});
+    defer archive.deinit();
+    try std.testing.expectEqual(@as(usize, 2), archive.entries().len);
+    try std.testing.expectEqualStrings("a", archive.entries()[0].entry.name);
+    try std.testing.expectEqualStrings("c", archive.entries()[1].entry.name);
+}
+
 test "an entry whose method warp has no encoder for writes nothing, and the next one is the first" {
     const gpa = std.testing.allocator;
     var out: std.Io.Writer.Allocating = .init(gpa);

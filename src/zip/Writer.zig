@@ -153,7 +153,6 @@ pub const EndError = error{
     TooLong,
     TooLarge,
     WriteFailed,
-    OutOfMemory,
 };
 
 pub fn init(gpa: Allocator, output: *Io.Writer, options: Options) Writer {
@@ -415,6 +414,10 @@ fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw) BeginError!void 
     };
     const own_extra = extra_buf[0..x.at];
     if (own_extra.len + h.extra.len > 0xffff) return error.TooLarge;
+    // The central record's memory, before a byte of the entry is written: the
+    // archive never holds an entry its directory has no room for.
+    const theirs = h.central_extra orelse h.extra;
+    try w.directory.ensureUnusedCapacity(w.gpa, format.central_len + e.name.len + central_extra_len + theirs.len + h.comment.len);
 
     const local_offset = w.offset;
     var rec: [format.local_len]u8 = undefined;
@@ -476,13 +479,18 @@ fn close(w: *Writer) EndError!void {
     try w.central(cur, crc);
 }
 
+/// The longest extra fields of the writer's own in a central record: ZIP64's
+/// three values and the modification time.
+const central_extra_len = 4 + 24 + 9;
+
+/// Into the memory `start` reserved.
 fn central(w: *Writer, cur: Current, crc: u32) EndError!void {
     const h = cur.header;
     const e = h.entry;
     const big_size = cur.size >= 0xffffffff;
     const big_compressed = cur.compressed >= 0xffffffff;
     const big_offset = cur.local_offset >= 0xffffffff;
-    var extra_buf: [4 + 24 + 9]u8 = undefined;
+    var extra_buf: [central_extra_len]u8 = undefined;
     var x: Out = .{ .bytes = &extra_buf };
     if (big_size or big_compressed or big_offset) {
         x.int(u16, format.Extra.zip64);
@@ -521,11 +529,11 @@ fn central(w: *Writer, cur: Current, crc: u32) EndError!void {
     f.int(u16, h.internal);
     f.int(u32, h.external orelse defaultExternal(e));
     f.int(u32, if (big_offset) 0xffffffff else @intCast(cur.local_offset));
-    try w.directory.appendSlice(w.gpa, &rec);
-    try w.directory.appendSlice(w.gpa, e.name);
-    try w.directory.appendSlice(w.gpa, extra_buf[0..x.at]);
-    try w.directory.appendSlice(w.gpa, theirs);
-    try w.directory.appendSlice(w.gpa, h.comment);
+    w.directory.appendSliceAssumeCapacity(&rec);
+    w.directory.appendSliceAssumeCapacity(e.name);
+    w.directory.appendSliceAssumeCapacity(extra_buf[0..x.at]);
+    w.directory.appendSliceAssumeCapacity(theirs);
+    w.directory.appendSliceAssumeCapacity(h.comment);
     w.count += 1;
 }
 
