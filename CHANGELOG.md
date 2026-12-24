@@ -73,6 +73,8 @@ follow [Semantic Versioning](https://semver.org/).
   `error.Invalid`: 64 to a coder were taken, and `sevenz.Archive.open` compared them all with each other.
 - `sevenz.Archive.err` says how an entry before the one asked for failed, where `contents` is `error.Corrupt`; an
   input that failed there is `error.ReadFailed`.
+- `sevenz.Archive.contents` reads an entry whole after another of its folder whose input failed while it was read:
+  the folder is decoded again from its start.
 - An encrypted 7z's key is derived once for all the folders of one salt and rounds, as 7-Zip writes them, and kept
   until `sevenz.Archive.deinit` erases it.
 - Deriving an encrypted 7z's key, 2^24 rounds at most, ends at a cancel: `sevenz.Archive.open` and `contents` return

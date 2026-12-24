@@ -500,9 +500,12 @@ pub const Cursor = struct {
     const FolderError = error{ Invalid, UnsupportedMethod, UnsupportedEncryption, PasswordRequired, LimitExceeded, Canceled, ReadFailed, OutOfMemory };
 
     /// Whether the output is at or before substream `k` of `folder`, and
-    /// nothing in the folder failed.
+    /// nothing in the folder failed: its input neither, after which the
+    /// output stands at a place not known, since a read that fails gives no
+    /// count of what it took.
     fn ready(c: *Cursor, folder: u32, k: u32) bool {
         if (c.folder != folder or c.next > k) return false;
+        for (c.packs[0..c.packs_len]) |*p| if (p.view.err() != null) return false;
         return c.failure(if (c.entry_open) &c.entry else null) == error.ReadFailed;
     }
 

@@ -261,6 +261,42 @@ test "7z: an input that fails before the entry asked for is ReadFailed, and the 
     try std.testing.expectEqual(last.?.entry.size, got.len);
 }
 
+test "7z: an entry reads after one whose input failed part of the way" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    // A folder of two stored entries, "a" of 65,536 bytes and "b" of three.
+    const header = "\x01\x04\x06\x00\x01\x09\xc1\x03\x00\x00\x07\x0b\x01\x00\x01\x01\x00\x0c\xc1\x03\x00\x00" ++
+        "\x08\x0d\x02\x09\xc1\x00\x00\x00\x00\x05\x02\x11\x09\x00\x61\x00\x00\x00\x62\x00\x00\x00\x00\x00";
+    const contents = try gpa.alloc(u8, 65536 + 3);
+    defer gpa.free(contents);
+    @memset(contents, 'x');
+    contents[65536..][0..3].* = "abc".*;
+    const bytes = try sevenzOf(gpa, contents, header);
+    defer gpa.free(bytes);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.7z", .data = bytes });
+    const file = try tmp.dir.openFile(io, "a.7z", .{});
+    defer file.close(io);
+    const fio = try shakedown.FaultIo.init(gpa, io, .{});
+    defer fio.deinit();
+    var file_buffer: [4096]u8 = undefined;
+    var fr = file.reader(fio.io(), &file_buffer);
+    var archive = try hold.sevenz.Archive.open(io, gpa, .{ .file = &fr }, .{});
+    defer archive.deinit();
+    // The second read of the packed stream is within "a", whose reads of 251
+    // bytes end inside what the first one gave.
+    try fio.setPlan(&.{.{ .at = .{ .nth = .{ .call = .fileReadPositional, .n = 2 } }, .fault = .{ .fail = error.InputOutput } }});
+    const a = try archive.contents(archive.entries()[0], &.{});
+    var sink_buffer: [251]u8 = undefined;
+    var sink: std.Io.Writer.Discarding = .init(&sink_buffer);
+    try std.testing.expectError(error.ReadFailed, a.streamRemaining(&sink.writer));
+    try std.testing.expectEqual(@as(usize, 1), fio.fired().len);
+    try std.testing.expectEqual(@as(?hold.sevenz.Archive.Error, null), archive.err());
+    var out: [8]u8 = undefined;
+    try std.testing.expectEqualStrings("abc", try readAll(&archive, archive.entries()[1], &out));
+}
+
 /// Opens the 7z of `contents` and `header`, at most `entries` allowed.
 fn openHand(contents: []const u8, header: []const u8, entries: u64) !void {
     const gpa = std.testing.allocator;
