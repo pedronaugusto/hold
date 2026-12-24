@@ -35,6 +35,8 @@ follow [Semantic Versioning](https://semver.org/).
   `error.AuthenticationFailed`.
 - `zip.Writer.deinit` releases the writer's encoder once, after an entry whose `end` or `add` failed too: contents
   short of the header's size, or an output that fails.
+- `zip.Writer.end` is `error.TooShort` for a zstd entry short of the header's size too, where it was
+  `error.WriteFailed`.
 - `zip.Writer.begin` with a method warp has no encoder for writes nothing (`error.UnsupportedMethod`), so the
   archive goes on with the next entry.
 - `zip.Writer` refuses an entry whose `zip64` is `.never` where its offset in the archive needs ZIP64

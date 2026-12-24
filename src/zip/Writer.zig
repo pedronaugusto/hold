@@ -248,11 +248,13 @@ pub fn end(w: *Writer) EndError!void {
     if (cur.raw == null) {
         if (w.encoder) |*encoder| {
             w.front.flush() catch return w.failure orelse error.WriteFailed;
+            // Before the stream is ended: zstd's holds the size declared, and
+            // its encoder refuses another.
+            if (cur.header.size) |n| if (n != cur.size) return error.TooShort;
             encoder.finish() catch return error.WriteFailed;
             w.releaseEncoder();
         }
         w.counter.flush() catch return w.failure orelse error.WriteFailed;
-        if (cur.header.size) |n| if (n != cur.size) return error.TooShort;
     } else {
         w.counter.flush() catch return w.failure orelse error.WriteFailed;
         const declared = cur.raw.?;
