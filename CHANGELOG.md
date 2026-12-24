@@ -43,6 +43,8 @@ follow [Semantic Versioning](https://semver.org/).
   entry streamed past 4 GiB, as `zip.Writer` writes one by default.
 - `zip.Stream.contents` ends in a writer of just the entry's size, such as a fixed buffer, where it failed with
   `error.WriteFailed` after the last byte.
+- `zip.Stream` reads an archive from an input whose buffer is short or empty, where an entry with a data descriptor
+  met an assertion in its decoder; `tar.Reader` does so for a sparse file whose map is in its data.
 - `zip.Stream` passes over an entry's compressed bytes whole, those after its stream's end included, so the next
   header is read where it starts.
 - `tar.Reader` interprets pax sparse records only for an entry that has contents: on a directory, a link or a

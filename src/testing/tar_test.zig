@@ -81,6 +81,36 @@ test "pax sparse records on an entry without contents are passed over" {
     }
 }
 
+test "a sparse map in the data is read from an input with no buffer" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    // Four bytes at 2 of a file of eight.
+    var stored: [512 + 4]u8 = @splat(0);
+    @memcpy(stored[0..6], "1\n2\n4\n");
+    @memcpy(stored[512..], "data");
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+    try tw.add(.{ .entry = .{ .name = "a" }, .records = &.{
+        .{ .key = "GNU.sparse.major", .value = "1" },
+        .{ .key = "GNU.sparse.minor", .value = "0" },
+        .{ .key = "GNU.sparse.realsize", .value = "8" },
+    } }, &stored);
+    try tw.finish();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.tar", .data = out.written() });
+    const file = try tmp.dir.openFile(io, "a.tar", .{});
+    defer file.close(io);
+    var fr = file.reader(io, &.{});
+    var tr: hold.tar.Reader = .init(gpa, &fr.interface, &.{}, .{});
+    defer tr.deinit();
+    try std.testing.expectEqual(@as(u64, 8), (try tr.next()).?.size);
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("\x00\x00data\x00\x00", buf[0..try tr.contents().readSliceShort(&buf)]);
+    try std.testing.expectEqual(@as(?hold.Entry, null), try tr.next());
+}
+
 test "a file whose name ends in a slash is a directory in every dialect, its data passed over" {
     const gpa = std.testing.allocator;
     const Format = hold.tar.Writer.Format;

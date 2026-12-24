@@ -29,6 +29,9 @@ pub const Options = struct {
 /// Private: the allocator of the header buffers and decoders.
 gpa: Allocator,
 input: *Io.Reader,
+/// Private: reads `input` where its own buffer is too small for a decoder.
+ahead: Io.Reader.Limited,
+ahead_buffer: [4096]u8 = undefined,
 options: Options,
 /// Private: the current header's name and extra fields.
 header: std.ArrayList(u8) = .empty,
@@ -50,12 +53,19 @@ pub const NextError = error{
     OutOfMemory,
 };
 
+/// The shortest buffer of an input the decoders read in place: they look at
+/// a header's bytes (zstd's 18 the longest) before they take them.
+const least_buffer = 64;
+
 /// `buffer` holds the contents' reads; any length works with `stream`-
-/// based reads.
+/// based reads. `input` may have any buffer or none: one shorter than 64
+/// bytes is read up to 4 KiB ahead, so what follows the last entry is then
+/// not to be read from it.
 pub fn init(gpa: Allocator, input: *Io.Reader, buffer: []u8, options: Options) Stream {
     return .{
         .gpa = gpa,
         .input = input,
+        .ahead = .init(input, .unlimited, &.{}),
         .options = options,
         .contents_ = .{ .interface = .{ .vtable = &Contents.vtable, .buffer = buffer, .seek = 0, .end = 0 } },
     };
@@ -67,13 +77,21 @@ pub fn deinit(s: *Stream) void {
     s.* = undefined;
 }
 
+/// The archive's bytes as every read takes them.
+fn archive(s: *Stream) *Io.Reader {
+    if (s.input.buffer.len >= least_buffer) return s.input;
+    // Set at each use: a stream may be moved between entries.
+    s.ahead.interface.buffer = &s.ahead_buffer;
+    return &s.ahead.interface;
+}
+
 /// The next entry, or null at the central directory. Its slices borrow
 /// from the reader until the next call.
 pub fn next(s: *Stream) NextError!?Record {
     if (s.done) return null;
     try s.skipRest();
     var sig_bytes: [4]u8 = undefined;
-    const n = s.input.readSliceShort(&sig_bytes) catch return error.ReadFailed;
+    const n = s.archive().readSliceShort(&sig_bytes) catch return error.ReadFailed;
     if (n == 0) return s.fail(.truncated, error.Truncated);
     if (n < 4) return s.fail(.truncated, error.Truncated);
     const sig = std.mem.readInt(u32, &sig_bytes, .little);
@@ -88,7 +106,7 @@ pub fn next(s: *Stream) NextError!?Record {
     if (Limits.full(s.options.limits.entries, s.entries)) return s.fail(.entries_limit, error.LimitExceeded);
     var fixed: [format.local_len]u8 = undefined;
     @memcpy(fixed[0..4], &sig_bytes);
-    s.input.readSliceAll(fixed[4..]) catch |e| return switch (e) {
+    s.archive().readSliceAll(fixed[4..]) catch |e| return switch (e) {
         error.EndOfStream => s.fail(.truncated, error.Truncated),
         error.ReadFailed => error.ReadFailed,
     };
@@ -97,7 +115,7 @@ pub fn next(s: *Stream) NextError!?Record {
     if (Limits.over(s.options.limits.header, var_len)) return s.fail(.header_limit, error.LimitExceeded);
     s.header.clearRetainingCapacity();
     try s.header.resize(s.gpa, var_len);
-    s.input.readSliceAll(s.header.items) catch |e| return switch (e) {
+    s.archive().readSliceAll(s.header.items) catch |e| return switch (e) {
         error.EndOfStream => s.fail(.truncated, error.Truncated),
         error.ReadFailed => error.ReadFailed,
     };
@@ -159,9 +177,9 @@ fn openContents(s: *Stream, r: *const Record, descriptor: bool, zip64: bool) Nex
     c.* = .{ .interface = c.interface, .owner = s, .descriptor = descriptor, .zip64 = zip64, .expected_crc = r.crc, .expected_size = r.entry.size };
     c.interface.seek = 0;
     c.interface.end = 0;
-    var source: *Io.Reader = s.input;
+    var source: *Io.Reader = s.archive();
     if (!descriptor) {
-        c.bounded = .init(s.input, r.compressed, &c.bounded_buffer);
+        c.bounded = .init(source, r.compressed, &c.bounded_buffer);
         source = &c.bounded.interface;
     }
     c.decoder.init(s.gpa, .{ .method = r.method }, source, .{ .limits = s.options.limits, .self_terminated = descriptor, .size = if (descriptor) null else r.entry.size }) catch |e| return switch (e) {
@@ -265,7 +283,7 @@ pub const Contents = struct {
     fn finish(c: *Contents) Io.Reader.StreamError {
         c.ended = true;
         if (c.descriptor) {
-            const in = c.owner.input;
+            const in = c.owner.archive();
             var first: [4]u8 = undefined;
             readAll(in, &first) catch |e| return c.short(e);
             var crc = std.mem.readInt(u32, &first, .little);

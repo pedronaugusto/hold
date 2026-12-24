@@ -407,6 +407,41 @@ test "a data descriptor of eight-byte sizes reads without a ZIP64 field in the l
     try std.testing.expectEqual(null, try st.next());
 }
 
+test "a zip is read forward from an input with no buffer, sizes in descriptors too" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const plain = "contents, contents, contents";
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    for ([_]hold.zip.Method{ .deflate, .zstd }) |method| {
+        const w = try zw.begin(.{ .entry = .{ .name = "a" }, .method = method });
+        try w.writeAll(plain);
+        try zw.end();
+        try zw.add(.{ .entry = .{ .name = "b" }, .method = method }, plain);
+    }
+    try zw.finish("");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zip", .data = out.written() });
+    const file = try tmp.dir.openFile(io, "a.zip", .{});
+    defer file.close(io);
+    var buffer: [16]u8 = undefined;
+    for ([_][]u8{ &.{}, &buffer }) |input_buffer| {
+        var fr = file.reader(io, input_buffer);
+        var st: hold.zip.Stream = .init(gpa, &fr.interface, &.{}, .{});
+        defer st.deinit();
+        for ("abab") |name| {
+            const e = (try st.next()).?;
+            try std.testing.expectEqualStrings(&.{name}, e.entry.name);
+            var buf: [64]u8 = undefined;
+            try std.testing.expectEqualStrings(plain, buf[0..try st.contents().readSliceShort(&buf)]);
+        }
+        try std.testing.expectEqual(null, try st.next());
+    }
+}
+
 test "contents read forward fill a buffer of just their size, and none for an empty entry" {
     const gpa = std.testing.allocator;
     const plain = "contents, contents, contents";

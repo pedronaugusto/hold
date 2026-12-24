@@ -634,10 +634,13 @@ fn mapLine(r: *Reader, line: *[24]u8, used: *u64, at: u64, data_size: u64) NextE
     var comment = false;
     while (true) {
         if (used.* >= data_size or n == line.len) return r.fail(at, .sparse_map, error.Invalid);
-        const c = r.input.takeByte() catch |e| switch (e) {
+        // Not `takeByte`, which needs the input to have a buffer.
+        var one: [1]u8 = undefined;
+        r.input.readSliceAll(&one) catch |e| switch (e) {
             error.EndOfStream => return r.fail(r.offset, .truncated, error.Truncated),
             error.ReadFailed => return error.ReadFailed,
         };
+        const c = one[0];
         r.offset += 1;
         used.* += 1;
         if (n == 0 and !comment and c == '#') {
