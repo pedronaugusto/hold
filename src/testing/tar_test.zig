@@ -187,6 +187,62 @@ test "a global pax header as long as the limit is read in one pass, and costs th
     try std.testing.expectEqual(@as(usize, 1 + keys.len), n);
 }
 
+test "a sparse map in a global pax header describes no entry after it" {
+    const gpa = std.testing.allocator;
+    var map: std.ArrayList(u8) = .empty;
+    defer map.deinit(gpa);
+    for (0..1000) |_| try map.appendSlice(gpa, "0,0,");
+    try map.appendSlice(gpa, "0,0");
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+    const sparse = [_]hold.tar.Record{
+        .{ .key = "GNU.sparse.size", .value = "4" },
+        .{ .key = "GNU.sparse.map", .value = map.items },
+        .{ .key = "GNU.sparse.name", .value = "other" },
+    };
+    try tw.global(.{ .entry = .{ .name = "g" }, .records = &sparse });
+    try tw.add(.{ .entry = .{ .name = "a" } }, "data");
+    // An entry's own map is read.
+    try tw.add(.{ .entry = .{ .name = "b" }, .records = &sparse }, "");
+    try tw.finish();
+    var in: std.Io.Reader = .fixed(out.written());
+    var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{});
+    defer tr.deinit();
+    const a = (try tr.next()).?;
+    try std.testing.expectEqualStrings("a", a.name);
+    try std.testing.expectEqual(@as(usize, 0), tr.segments().len);
+    var buf: [8]u8 = undefined;
+    try std.testing.expectEqualStrings("data", buf[0..try tr.contents().readSliceShort(&buf)]);
+    const b = (try tr.next()).?;
+    try std.testing.expectEqualStrings("other", b.name);
+    try std.testing.expectEqual(@as(u64, 4), b.size);
+    try std.testing.expectEqual(@as(usize, 1001), tr.segments().len);
+}
+
+test "a global number or time longer than any writer's is refused, not read for every entry" {
+    const gpa = std.testing.allocator;
+    const zeros: [100]u8 = @splat('0');
+    for ([_]hold.tar.Record{
+        .{ .key = "mtime", .value = "1." ++ zeros },
+        .{ .key = "uid", .value = zeros ++ "1" },
+        .{ .key = "size", .value = &zeros },
+    }) |record| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+        try tw.global(.{ .entry = .{ .name = "g" }, .records = &.{record} });
+        try tw.add(.{ .entry = .{ .name = "a" } }, "");
+        try tw.finish();
+        var in: std.Io.Reader = .fixed(out.written());
+        var diagnostic: hold.Diagnostic = .{};
+        var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{ .diagnostic = &diagnostic });
+        defer tr.deinit();
+        try std.testing.expectError(error.Invalid, tr.next());
+        try std.testing.expectEqual(hold.Diagnostic.Reason.pax_record, diagnostic.reason);
+    }
+}
+
 test "a hard link's contents read back in pax, and are refused where no reader looks for them" {
     const gpa = std.testing.allocator;
     var out: std.Io.Writer.Allocating = .init(gpa);

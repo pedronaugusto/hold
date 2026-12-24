@@ -327,6 +327,13 @@ fn value(r: *const Reader, key: []const u8) ?[]const u8 {
     return r.global.get(key);
 }
 
+/// The value of a sparse record, `GNU.sparse.<name>`: the entry's own only,
+/// since a map describes one file.
+fn sparseValue(r: *const Reader, comptime name: []const u8) ?[]const u8 {
+    const v = find(r.local, "GNU.sparse." ++ name) orelse return null;
+    return if (v.len == 0) null else v;
+}
+
 /// The current entry's extensions' data, freed.
 fn releaseExtensions(r: *Reader) void {
     inline for (.{ &r.local, &r.long_name, &r.long_link }) |data| {
@@ -373,13 +380,13 @@ fn number(r: *Reader, field: header.Field, at: u64) NextError!u64 {
 
 fn paxNumber(r: *Reader, key: []const u8, at: u64) NextError!?u64 {
     const v = r.value(key) orelse return null;
-    return std.fmt.parseUnsigned(u64, v, 10) catch r.fail(at, .pax_record, error.Invalid);
+    return pax.parseNumber(v) catch r.fail(at, .pax_record, error.Invalid);
 }
 
-/// A length a pax record gives: as in a header's own field, no more than
-/// an i64 holds, so that no offset past it overflows.
-fn paxSize(r: *Reader, key: []const u8, at: u64) NextError!?u64 {
-    const n = try r.paxNumber(key, at) orelse return null;
+/// The length a pax record's value gives: as in a header's own field, no
+/// more than an i64 holds, so that no offset past it overflows.
+fn paxSize(r: *Reader, text: ?[]const u8, at: u64) NextError!?u64 {
+    const n = pax.parseNumber(text orelse return null) catch return r.fail(at, .pax_record, error.Invalid);
     if (n > std.math.maxInt(i64)) return r.fail(at, .pax_record, error.Invalid);
     return n;
 }
@@ -477,7 +484,7 @@ fn entry(r: *Reader, at: u64, flag: u8, header_size: u64) NextError!Entry {
     };
     const stored = has_data or flag == 'D' or flag == 'M';
 
-    const data_size = try r.paxSize("size", at) orelse header_size;
+    const data_size = try r.paxSize(r.value("size"), at) orelse header_size;
     var logical = data_size;
     var sparse = false;
     if (flag == 'S') {
@@ -551,46 +558,45 @@ const PaxSparse = struct { size: u64, name: ?[]const u8 };
 /// A pax sparse file's map (0.0, 0.1 or 1.0), or null for a file stored
 /// whole.
 fn paxSparse(r: *Reader, at: u64, data_size: u64) NextError!?PaxSparse {
-    const major = r.value("GNU.sparse.major");
+    const major = r.sparseValue("major");
     if (major) |m| {
-        if (!std.mem.eql(u8, m, "1") or !std.mem.eql(u8, r.value("GNU.sparse.minor") orelse "", "0")) return r.fail(at, .sparse_map, error.Invalid);
-        const size = try r.paxSize("GNU.sparse.realsize", at) orelse return r.fail(at, .sparse_map, error.Invalid);
+        if (!std.mem.eql(u8, m, "1") or !std.mem.eql(u8, r.sparseValue("minor") orelse "", "0")) return r.fail(at, .sparse_map, error.Invalid);
+        const size = try r.paxSize(r.sparseValue("realsize"), at) orelse return r.fail(at, .sparse_map, error.Invalid);
         try r.sparseMapInData(at, data_size);
-        return .{ .size = size, .name = r.value("GNU.sparse.name") };
+        return .{ .size = size, .name = r.sparseValue("name") };
     }
-    if (r.value("GNU.sparse.map")) |map| {
+    if (r.sparseValue("map")) |map| {
         // 0.1: "offset,numbytes,offset,numbytes...".
-        const size = try r.paxSize("GNU.sparse.size", at) orelse return r.fail(at, .sparse_map, error.Invalid);
+        const size = try r.paxSize(r.sparseValue("size"), at) orelse return r.fail(at, .sparse_map, error.Invalid);
         if (map.len != 0) {
             var it = std.mem.splitScalar(u8, map, ',');
             while (it.next()) |off_text| {
                 const len_text = it.next() orelse return r.fail(at, .sparse_map, error.Invalid);
-                const off = std.fmt.parseUnsigned(u64, off_text, 10) catch return r.fail(at, .sparse_map, error.Invalid);
-                const len = std.fmt.parseUnsigned(u64, len_text, 10) catch return r.fail(at, .sparse_map, error.Invalid);
+                const off = pax.parseNumber(off_text) catch return r.fail(at, .sparse_map, error.Invalid);
+                const len = pax.parseNumber(len_text) catch return r.fail(at, .sparse_map, error.Invalid);
                 try r.sparse.append(r.gpa, .{ .offset = off, .len = len });
             }
         }
-        return .{ .size = size, .name = r.value("GNU.sparse.name") };
+        return .{ .size = size, .name = r.sparseValue("name") };
     }
-    if (r.value("GNU.sparse.size")) |_| {
-        // 0.0: the pairs as repeated records of the entry's own header,
-        // in order.
-        const size = try r.paxSize("GNU.sparse.size", at) orelse return r.fail(at, .sparse_map, error.Invalid);
+    if (r.sparseValue("size")) |_| {
+        // 0.0: the pairs as repeated records, in order.
+        const size = try r.paxSize(r.sparseValue("size"), at) orelse return r.fail(at, .sparse_map, error.Invalid);
         var it: pax.Iterator = .{ .data = r.local };
         var pending: ?u64 = null;
         while (it.next() catch return r.fail(at, .sparse_map, error.Invalid)) |rec| {
             if (std.mem.eql(u8, rec.key, "GNU.sparse.offset")) {
                 if (pending != null) return r.fail(at, .sparse_map, error.Invalid);
-                pending = std.fmt.parseUnsigned(u64, rec.value, 10) catch return r.fail(at, .sparse_map, error.Invalid);
+                pending = pax.parseNumber(rec.value) catch return r.fail(at, .sparse_map, error.Invalid);
             } else if (std.mem.eql(u8, rec.key, "GNU.sparse.numbytes")) {
                 const off = pending orelse return r.fail(at, .sparse_map, error.Invalid);
-                const len = std.fmt.parseUnsigned(u64, rec.value, 10) catch return r.fail(at, .sparse_map, error.Invalid);
+                const len = pax.parseNumber(rec.value) catch return r.fail(at, .sparse_map, error.Invalid);
                 try r.sparse.append(r.gpa, .{ .offset = off, .len = len });
                 pending = null;
             }
         }
         if (pending != null) return r.fail(at, .sparse_map, error.Invalid);
-        return .{ .size = size, .name = r.value("GNU.sparse.name") };
+        return .{ .size = size, .name = r.sparseValue("name") };
     }
     return null;
 }

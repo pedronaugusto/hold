@@ -50,6 +50,9 @@ follow [Semantic Versioning](https://semver.org/).
 - `tar.Reader` reads a global pax header in one pass, keeping each key once with its last value: neither the
   header's records nor the entries after it cost more as the header grows. `records` gives the global records in no
   order.
+- `tar.Reader` takes an entry's sparse map (`GNU.sparse.*`) from its own pax header only, not from a global one, and
+  refuses a pax number or time of more than 64 characters (`error.Invalid`): either in a global header was read again
+  for every entry after it.
 - `tar.Writer` gives a hard link that carries contents a pax `size` record, which says to a reader that they
   follow; outside pax such a link is `error.Unrepresentable`.
 - `tar.Writer` writes nothing of an entry it refuses as `error.Unrepresentable`, a GNU long name or link included.

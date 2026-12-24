@@ -48,11 +48,26 @@ pub fn write(w: *Io.Writer, key: []const u8, value: []const u8) Io.Writer.Error!
     try w.writeByte('\n');
 }
 
+/// The longest text of a number or a time that is read: past any writer's,
+/// whose longest has a u64's 20 digits and a fraction of a dozen or two. A
+/// global record is read for every entry after it, at a cost its header's
+/// length must not set.
+pub const max_number = 64;
+
+pub const NumberError = error{InvalidNumber};
+
+/// A decimal number, a pax `size`, `uid` or offset.
+pub fn parseNumber(text: []const u8) NumberError!u64 {
+    if (text.len > max_number) return error.InvalidNumber;
+    return std.fmt.parseUnsigned(u64, text, 10) catch error.InvalidNumber;
+}
+
 pub const TimeError = error{InvalidTime};
 
 /// A pax time: decimal seconds since the epoch with an optional fraction,
 /// possibly negative ("-1.25" is a quarter past a second before 1970).
 pub fn parseTime(text: []const u8) TimeError!Io.Timestamp {
+    if (text.len > max_number) return error.InvalidTime;
     var s = text;
     const negative = s.len != 0 and s[0] == '-';
     if (negative) s = s[1..];
@@ -109,7 +124,19 @@ test recordLen {
     try std.testing.expectEqual(@as(usize, 11), recordLen("path", "ab"));
 }
 
+test parseNumber {
+    try std.testing.expectEqual(@as(u64, 18446744073709551615), try parseNumber("18446744073709551615"));
+    try std.testing.expectError(error.InvalidNumber, parseNumber("18446744073709551616"));
+    try std.testing.expectError(error.InvalidNumber, parseNumber("-1"));
+    const zeros: [max_number]u8 = @splat('0');
+    try std.testing.expectEqual(@as(u64, 0), try parseNumber(&zeros));
+    try std.testing.expectError(error.InvalidNumber, parseNumber(&zeros ++ "1"));
+}
+
 test parseTime {
+    const zeros: [max_number]u8 = @splat('0');
+    try std.testing.expectEqual(@as(i96, 1_000_000_000), (try parseTime("1." ++ zeros[2..])).nanoseconds);
+    try std.testing.expectError(error.InvalidTime, parseTime("1." ++ &zeros));
     try std.testing.expectEqual(@as(i96, 1_350_244_992_023_960_108), (try parseTime("1350244992.023960108")).nanoseconds);
     try std.testing.expectEqual(@as(i96, -1_250_000_000), (try parseTime("-1.25")).nanoseconds);
     try std.testing.expectError(error.InvalidTime, parseTime("1.x"));
