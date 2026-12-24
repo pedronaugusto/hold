@@ -169,8 +169,8 @@ test "a file whose name ends in a slash is a directory in every dialect, without
             var out: std.Io.Writer.Allocating = .init(gpa);
             defer out.deinit();
             var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{ .format = format });
-            try tw.add(.{ .entry = .{ .name = "dir/" } }, "");
-            try tw.add(.{ .entry = .{ .name = "odd/" } }, "");
+            try tw.add(.{ .entry = .{ .name = "dir/", .kind = .directory } }, "");
+            try tw.add(.{ .entry = .{ .name = "odd/", .kind = .directory } }, "");
             try tw.add(.{ .entry = .{ .name = "dir/f" } }, "file");
             try tw.finish();
             const bytes = out.written();
