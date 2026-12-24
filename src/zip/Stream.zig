@@ -265,9 +265,10 @@ pub const Contents = struct {
         return n;
     }
 
-    /// The decoder's failure, by what was wrong with the entry.
+    /// The decoder's failure, by what was wrong with the entry. An entry with a
+    /// descriptor has no `bounded`.
     fn undecoded(c: *Contents) error{ReadFailed} {
-        if (c.bounded.failure != null and !c.descriptor) return c.fail(error.Truncated);
+        if (!c.descriptor and c.bounded.failure != null) return c.fail(error.Truncated);
         if (c.decoder.failure()) |e| return c.fail(e);
         return error.ReadFailed;
     }
