@@ -385,6 +385,28 @@ test "an entry with no memory for its central record writes nothing, and the nex
     try std.testing.expectEqualStrings("c", records.next().?.entry.name);
 }
 
+test "an entry whose central extra fields are longer than a record holds writes nothing" {
+    const gpa = std.testing.allocator;
+    const long: [0x10000]u8 = @splat(0);
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    // Alone, and with the modification time the writer adds.
+    for ([_][]const u8{ &long, long[0..0xffff] }) |extra| {
+        const header: hold.zip.Writer.Header = .{ .entry = .{ .name = "a", .mtime = hold.Entry.seconds(1_600_000_000) }, .central_extra = extra };
+        try std.testing.expectError(error.TooLarge, zw.add(header, "data"));
+        try std.testing.expectError(error.TooLarge, zw.begin(header));
+        try std.testing.expectEqual(@as(usize, 0), out.written().len);
+    }
+    try zw.add(.{ .entry = .{ .name = "b" } }, "data");
+    try zw.finish("");
+    var archive = try hold.zip.Archive.open(gpa, .{ .memory = out.written() }, .{});
+    defer archive.deinit();
+    try std.testing.expectEqual(@as(u64, 1), archive.len());
+    try std.testing.expect(archive.find("b") != null);
+}
+
 test "an entry whose method warp has no encoder for writes nothing, and the next one is the first" {
     const gpa = std.testing.allocator;
     var out: std.Io.Writer.Allocating = .init(gpa);

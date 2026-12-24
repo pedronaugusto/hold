@@ -45,6 +45,8 @@ follow [Semantic Versioning](https://semver.org/).
   `error.WriteFailed`.
 - `zip.Writer` short of memory writes nothing of the entry (`error.OutOfMemory`), so the archive goes on with the
   next one, where its directory could keep half a record.
+- `zip.Writer` refuses an entry whose central extra block, the writer's own fields counted at their longest, is past
+  65,535 bytes (`error.TooLarge`) before writing any of it, where it had written the entry.
 - `zip.Writer.begin` with a method warp has no encoder for writes nothing (`error.UnsupportedMethod`), so the
   archive goes on with the next entry.
 - `zip.Writer` refuses an entry whose `zip64` is `.never` where its offset in the archive needs ZIP64

@@ -136,8 +136,9 @@ pub const ContentsError = error{
 pub const BeginError = error{
     /// The previous entry is still open.
     EntryOpen,
-    /// A name, comment or extra block past 65,535 bytes, or ZIP64 needed
-    /// where the header says `never`.
+    /// A name or comment past 65,535 bytes, an extra block past them with
+    /// the most the writer adds of its own, or ZIP64 needed where the header
+    /// says `never`.
     TooLarge,
     /// warp has no encoder for the method.
     UnsupportedMethod,
@@ -414,9 +415,11 @@ fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw) BeginError!void 
     };
     const own_extra = extra_buf[0..x.at];
     if (own_extra.len + h.extra.len > 0xffff) return error.TooLarge;
-    // The central record's memory, before a byte of the entry is written: the
-    // archive never holds an entry its directory has no room for.
+    // The central record's extra fields and memory, before a byte of the entry
+    // is written: the archive never holds an entry its directory has no room
+    // for.
     const theirs = h.central_extra orelse h.extra;
+    if (central_extra_len + theirs.len > 0xffff) return error.TooLarge;
     try w.directory.ensureUnusedCapacity(w.gpa, format.central_len + e.name.len + central_extra_len + theirs.len + h.comment.len);
 
     const local_offset = w.offset;
@@ -476,15 +479,16 @@ fn close(w: *Writer) EndError!void {
         }
         try w.put(rec[0..f.at]);
     }
-    try w.central(cur, crc);
+    w.central(cur, crc);
 }
 
 /// The longest extra fields of the writer's own in a central record: ZIP64's
 /// three values and the modification time.
 const central_extra_len = 4 + 24 + 9;
 
-/// Into the memory `start` reserved.
-fn central(w: *Writer, cur: Current, crc: u32) EndError!void {
+/// Into the memory `start` reserved, its extra fields within a record's
+/// length as `start` checked.
+fn central(w: *Writer, cur: Current, crc: u32) void {
     const h = cur.header;
     const e = h.entry;
     const big_size = cur.size >= 0xffffffff;
@@ -508,7 +512,6 @@ fn central(w: *Writer, cur: Current, crc: u32) EndError!void {
     };
     const theirs = h.central_extra orelse h.extra;
     const extra_len = x.at + theirs.len;
-    if (extra_len > 0xffff) return error.TooLarge;
     const needed_now = if (h.needed == null and (big_size or big_compressed or big_offset)) @max(cur.needed, 45) else cur.needed;
     var rec: [format.central_len]u8 = undefined;
     var f: Out = .{ .bytes = &rec };
