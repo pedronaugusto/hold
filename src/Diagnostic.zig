@@ -3,7 +3,8 @@
 const Diagnostic = @This();
 
 /// The entry being read, counted from zero, header records included in
-/// none.
+/// none. Zero where a refusal is of no one entry, and from a `zip.Archive`,
+/// which says by `offset` alone where the fault is.
 entry: u64 = 0,
 /// The archive's byte offset of the header or field at fault.
 offset: u64 = 0,

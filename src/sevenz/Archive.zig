@@ -1,4 +1,4 @@
-//! A 7z archive, read (design §0): the start header, the header (encoded
+//! A 7z archive, read (docs/design.md): the start header, the header (encoded
 //! headers decoded first), and each entry's contents from its folder.
 //! Entries of one folder share a stream (a solid archive): reading them
 //! in order decodes it once, and an entry out of order decodes its folder
@@ -55,7 +55,8 @@ pub const coder = struct {
     pub const aes256 = 0x06f10701;
 };
 
-/// The coders one folder may chain; 7-Zip writes at most four.
+/// The coders one folder may chain. BCJ2 over three compressed streams, each
+/// of the four packed ones encrypted, is eight.
 const max_chain = 8;
 /// The packed streams one folder may read side by side: BCJ2's four.
 const max_packs = 4;
@@ -352,7 +353,7 @@ pub const ContentsError = error{
     /// outside the archive.
     Invalid,
     /// A coder warp has no decoder for yet, or one hold does not read
-    /// (PPMd, BCJ2, coders with several streams).
+    /// (PPMd, a coder but BCJ2 with several streams).
     UnsupportedMethod,
     /// More key rounds than 7-Zip allows, or a password past its bound.
     UnsupportedEncryption,
