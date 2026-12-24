@@ -341,6 +341,24 @@ test "a zip writer is released after an entry that failed, wherever it did" {
     }
 }
 
+test "an entry's local extra fields are read where the central record has others" {
+    const gpa = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    const field = "\xfe\xca\x02\x00hi";
+    try zw.add(.{ .entry = .{ .name = "a" }, .extra = field, .central_extra = "" }, "data");
+    try zw.finish("");
+    var archive = try hold.zip.Archive.open(gpa, .{ .memory = out.written() }, .{});
+    defer archive.deinit();
+    const record = archive.entries()[0];
+    try std.testing.expectEqualStrings("", record.extra);
+    var extra: std.ArrayList(u8) = .empty;
+    defer extra.deinit(gpa);
+    try std.testing.expectEqualStrings(field, (try archive.local(record, &extra)).extra);
+}
+
 test "an entry with no memory for its central record writes nothing, and the next one follows the last" {
     const gpa = std.testing.allocator;
     const long: [4000]u8 = @splat('n');

@@ -297,6 +297,7 @@ pub fn local(a: *Archive, record: Record, extra: *std.ArrayList(u8)) LocalError!
         else => {},
     };
     var r = record;
+    r.extra = extra.items;
     if (unix_time) |data| {
         const t = format.unixTimes(data);
         if (t.mtime) |s| r.entry.mtime = Entry.seconds(s);
