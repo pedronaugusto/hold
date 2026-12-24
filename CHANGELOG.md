@@ -300,4 +300,10 @@ follow [Semantic Versioning](https://semver.org/).
   over a source-shaped tree and two large files; `bench/rivals.sh` times
   libarchive and Go on the same rows over the same archives.
 
-[Unreleased]: https://github.com/pedronaugusto/hold/commits/main
+[Unreleased]: https://github.com/pedronaugusto/hold/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/pedronaugusto/hold/compare/v0.2.2...v0.2.3
+[0.2.2]: https://github.com/pedronaugusto/hold/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/pedronaugusto/hold/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/pedronaugusto/hold/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/pedronaugusto/hold/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/pedronaugusto/hold/releases/tag/v0.1.0
