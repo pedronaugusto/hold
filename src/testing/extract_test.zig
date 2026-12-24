@@ -465,6 +465,38 @@ test "durable extraction spans batches: every file, link and directory lands" {
     try std.testing.expectEqualStrings("d1/e1/f1", try readFile(tmp.dir, "hard", &buf));
 }
 
+test "a durable extraction with the archive's modes sets those its owner cannot read or enter" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    // The superuser opens a directory whatever its mode.
+    if (std.posix.system.geteuid() == 0) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dirs = [_]struct { name: []const u8, mode: u32 }{
+        .{ .name = "a", .mode = 0o600 },
+        .{ .name = "a/b", .mode = 0o700 },
+        .{ .name = "d", .mode = 0o311 },
+    };
+    // Entered and read again, so that the tests' directory is removed.
+    defer for (dirs) |d| tmp.dir.setFilePermissions(io, d.name, .fromMode(0o755), .{}) catch {}; // what is left is a test's scratch
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = dirs[0].name, .kind = .directory, .mode = dirs[0].mode } },
+        .{ .entry = .{ .name = dirs[1].name, .kind = .directory, .mode = dirs[1].mode } },
+        .{ .entry = .{ .name = dirs[2].name, .kind = .directory, .mode = dirs[2].mode } },
+        .{ .entry = .{ .name = "d/f" }, .contents = "data" },
+        // Its directory is in the batch before the modes are set.
+        .{ .entry = .{ .name = "a/b/h", .kind = .hardlink, .link = "d/f" } },
+    });
+    defer gpa.free(archive);
+    const summary = try extractTar(tmp.dir, archive, .{ .mode = .exact_unsafe, .level = .data });
+    try std.testing.expectEqual(@as(u64, 3), summary.directories);
+    for ([_]usize{ 0, 2 }) |i| {
+        const st = try tmp.dir.statFile(io, dirs[i].name, .{});
+        try std.testing.expectEqual(dirs[i].mode, @as(u32, @intCast(st.permissions.toMode() & 0o7777)));
+    }
+}
+
 test "a failed extraction publishes nothing of its open batch" {
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{ .iterate = true });

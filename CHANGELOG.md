@@ -21,6 +21,8 @@ follow [Semantic Versioning](https://semver.org/).
 - The last entry of a name is the one an extraction leaves: a symbolic or hard link that a later file or directory of
   its name replaces, as in an archive `tar -r` has added to, is not made over it. A hard link holds the file its
   target named at the link's entry, not one a later entry put there.
+- A durable extraction (`level` past `.none`) under `mode = .exact_unsafe` takes a directory whose own permissions
+  shut its owner out: each is opened before its permissions are set.
 - On Windows, extraction refuses every device name, in an entry's name (`error.UnsafeName`) and in a symbolic
   link's target (`error.UnsafeLink`): one with spaces before its extension (`NUL .txt`), and `COM` or `LPT` with a
   zero or a superscript one, two or three, were taken as ordinary names.

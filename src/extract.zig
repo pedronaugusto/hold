@@ -182,7 +182,7 @@ const Publish = struct {
     used: u32 = 0,
     pending_count: u32 = 0,
     /// The last directory added, so a run of entries in one adds it once.
-    last_dir: ?[]const u8 = null,
+    last_dir: ?Io.Dir.Handle = null,
 };
 
 const Extraction = struct {
@@ -420,16 +420,20 @@ const Extraction = struct {
     }
 
     /// A directory whose entries or metadata changed, made durable with
-    /// the batch. Its path is borrowed until the batch commits; nothing in
-    /// it is a link the extraction made, since links come after the files
-    /// and only at leaves.
-    fn touch(x: *Extraction, path: []const u8, entry: u64) Error!void {
+    /// the batch: the root, or one of `opened`, which stays open until the
+    /// batch commits. Its handle and not its path, which the directory's own
+    /// permissions or a parent's, set before the commit, may no longer let
+    /// this process open.
+    fn touch(x: *Extraction, dir: Io.Dir, entry: u64) Error!void {
         if (x.options.level == .none) return;
-        if (x.publish.last_dir) |last| if (std.mem.eql(u8, last, path)) return;
-        try x.room();
-        x.publish.batch.addDirPath(x.root.get(), if (path.len == 0) "." else path); // `room` made space
+        if (x.publish.last_dir) |last| if (last == dir.handle) return;
+        try x.room(); // it closes none of `opened`
+        if (dir.handle == x.root.get().handle) {
+            // The caller's, which may not be one a sync takes.
+            x.publish.batch.addDirPath(dir, ".");
+        } else x.publish.batch.addDir(dir);
         x.added(entry);
-        x.publish.last_dir = path;
+        x.publish.last_dir = dir.handle;
     }
 
     /// Makes the batch durable at the level: renames its pendings in
@@ -515,7 +519,7 @@ const Extraction = struct {
                 // itself, whose target was checked only where it stands and
                 // can lead out from a shallower name.
                 name.file = null;
-                try x.touch(split.dir, l.entry);
+                try x.touch(parent, l.entry);
             },
             .file => |from| {
                 x.names.getPtr(from.path).?.wanted = false;
@@ -552,7 +556,7 @@ const Extraction = struct {
                 else => |other| return other,
             };
             try airlock.hardLink(x.io, from_dir, from.base, to_dir, to.base);
-            try x.touch(to.dir, l.entry);
+            try x.touch(to_dir, l.entry);
         }
         x.names.getPtr(l.path).?.placed = l.entry;
     }
@@ -575,12 +579,16 @@ const Extraction = struct {
             if (i != 0 and std.mem.eql(u8, d.path, x.dirs.items[i - 1].path)) continue;
             x.entry = d.entry;
             const split = splitPath(d.path);
+            // Opened first where the batch syncs it: its new permissions may
+            // refuse the open. Its parent is opened on the way, so asking for
+            // that closes nothing.
+            const dir = if (x.options.level != .none) try x.dirOf(d.path, true) else null;
             const parent = try x.dirOf(split.dir, true);
             if (builtin.target.os.tag != .windows) try parent.setFilePermissions(x.io, split.base, permissions(x.dirMode(d.mode)), .{ .follow_symlinks = false });
             if (x.options.times) if (d.mtime) |t| {
                 try airlock.setTimes(x.io, parent, split.base, .{ .modify_timestamp = stamp(t) });
             };
-            try x.touch(d.path, d.entry);
+            if (dir) |opened| try x.touch(opened, d.entry);
         }
     }
 
@@ -590,6 +598,7 @@ const Extraction = struct {
     /// `error.ThroughLink`. Every directory opened stays in `opened`, which
     /// closes it: the caller is lent it, until the next call.
     fn dirOf(x: *Extraction, path: []const u8, create: bool) Error!Io.Dir {
+        if (path.len == 0) return x.root.get();
         if (x.opened.get(path)) |d| return d;
         try x.reserve(depth(path));
         return x.openPath(path, create);
@@ -620,10 +629,8 @@ const Extraction = struct {
                         error.PathAlreadyExists => {},
                         else => |other| return other,
                     };
-                    // The directory it was made in gained a name: the root,
-                    // or one opened, whose path stays until it is closed,
-                    // after the batch.
-                    try x.touch(if (pos == 0) "" else x.opened.getKey(path[0 .. pos - 1]).?, x.entry);
+                    // The directory it was made in gained a name.
+                    try x.touch(d, x.entry);
                     break :blk x.openReal(d, part) catch |again| return x.through(again);
                 },
                 else => |other| return x.through(other),
@@ -639,9 +646,10 @@ const Extraction = struct {
     }
 
     /// The directory `part` of `d`, never a link. POSIX refuses one at the open; Windows opens
-    /// the link itself, which a create under it finds empty, so what it opened is asked.
+    /// the link itself, which a create under it finds empty, so what it opened is asked. Opened
+    /// to be read where a batch syncs it: a handle Linux opens for its path alone takes no sync.
     fn openReal(x: *Extraction, d: Io.Dir, part: []const u8) OpenRealError!Io.Dir {
-        const next = try d.openDir(x.io, part, .{ .follow_symlinks = false });
+        const next = try d.openDir(x.io, part, .{ .follow_symlinks = false, .iterate = x.options.level != .none });
         if (builtin.target.os.tag != .windows) return next;
         errdefer next.close(x.io);
         if ((try airlock.stat(x.io, next, "", .{})).kind == .sym_link) return error.NotDir;
