@@ -2,8 +2,9 @@
 //! rules on (design §3): names checked, parents opened a component at a
 //! time without following links, files written through airlock (a temp
 //! beside the name, published by rename, `batch_len` at a time under one
-//! barrier; or in place, the fast mode), links created after every file and only where they stay
-//! inside, specials refused, permissions as Python's `data` filter leaves
+//! barrier; or in place, the fast mode), links created after every file (a hard one before a
+//! later entry replaces the file it names) and only where they stay inside, the last entry of a
+//! name the one that stands, specials refused, permissions as Python's `data` filter leaves
 //! them, every byte bounded.
 const std = @import("std");
 const Io = std.Io;
@@ -99,7 +100,8 @@ pub const Mode = enum {
     exact_unsafe,
 };
 
-/// What an extraction did.
+/// What an extraction did: the entries of each kind it extracted, one whose
+/// name a later entry took among them.
 pub const Summary = struct {
     files: u64 = 0,
     directories: u64 = 0,
@@ -200,12 +202,14 @@ const Extraction = struct {
     /// The bytes in `arena`, and the most there may be.
     kept: u64 = 0,
     directory: Limits.Bytes,
-    /// Files this extraction wrote, which hard links may name, each with
-    /// the identity of the file written there: a hard link is made only to
-    /// that file, found under its name when the link is made.
-    written: std.StringHashMapUnmanaged(airlock.FileId) = .empty,
-    symlinks: std.ArrayList(Deferred) = .empty,
-    hardlinks: std.ArrayList(Deferred) = .empty,
+    /// Every name an entry took, each kept once, and what its entries made
+    /// of it so far.
+    names: std.StringHashMapUnmanaged(Name) = .empty,
+    /// The links still to make, each list in the archive's order: hard links
+    /// to files written, and those made only at the end, symbolic links and
+    /// hard links to a name that held no file yet.
+    hardlinks: std.ArrayList(Link) = .empty,
+    late: std.ArrayList(Link) = .empty,
     dirs: std.ArrayList(DirFix) = .empty,
     /// The directories opened, by path, kept until the extraction ends or
     /// `max_open` are: the entries that follow in one need it again, and a
@@ -215,7 +219,31 @@ const Extraction = struct {
 
     const max_open = 64;
 
-    const Deferred = struct { path: []const u8, target: []const u8, entry: u64 };
+    const Name = struct {
+        /// The file its last entry gives it, one this extraction wrote: null
+        /// for a directory, a symbolic link, and a hard link whose own file
+        /// is not known yet.
+        file: ?airlock.FileId = null,
+        /// The last entry of the name on the disk already: a file, a
+        /// directory, or a hard link made. An earlier entry's link is not
+        /// made over it.
+        placed: ?u64 = null,
+        /// A hard link still to make takes its file from this name.
+        wanted: bool = false,
+    };
+    const Link = struct {
+        path: []const u8,
+        entry: u64,
+        to: union(enum) {
+            /// A symbolic link's target.
+            symbolic: []const u8,
+            /// The name a hard link takes its file from, and the file there:
+            /// it is made only to that file.
+            file: struct { path: []const u8, id: airlock.FileId },
+            /// The same, where no file was under the name yet.
+            name: []const u8,
+        },
+    };
     const DirFix = struct {
         path: []const u8,
         mode: ?u32,
@@ -238,9 +266,9 @@ const Extraction = struct {
         x.release();
         x.closeOpened();
         x.opened.deinit(x.gpa);
-        x.written.deinit(x.gpa);
-        x.symlinks.deinit(x.gpa);
+        x.names.deinit(x.gpa);
         x.hardlinks.deinit(x.gpa);
+        x.late.deinit(x.gpa);
         x.dirs.deinit(x.gpa);
         x.arena.promote(x.gpa).deinit();
     }
@@ -253,6 +281,18 @@ const Extraction = struct {
         var arena = x.arena.promote(x.gpa);
         defer x.arena = arena.state;
         return arena.allocator().dupe(u8, s);
+    }
+
+    /// The name `path` taken by the entry being made, holding the file `id`
+    /// or none: the name as it is kept, once however many entries it has.
+    fn take(x: *Extraction, path: []const u8, id: ?airlock.FileId) error{ LimitExceeded, OutOfMemory }![]const u8 {
+        if (x.names.getEntry(path)) |name| {
+            name.value_ptr.file = id;
+            return name.key_ptr.*;
+        }
+        const kept = try x.keep(path);
+        try x.names.put(x.gpa, kept, .{ .file = id });
+        return kept;
     }
 
     fn fail(x: *Extraction, reason: Diagnostic.Reason, e: anytype) @TypeOf(e) {
@@ -275,7 +315,9 @@ const Extraction = struct {
         switch (e.kind) {
             .directory => {
                 _ = try x.dirOf(path, true);
-                try x.dirs.append(x.gpa, .{ .path = try x.keep(path), .mode = e.mode, .mtime = e.mtime, .entry = x.entry });
+                const kept = try x.take(path, null);
+                x.names.getPtr(kept).?.placed = x.entry;
+                try x.dirs.append(x.gpa, .{ .path = kept, .mode = e.mode, .mtime = e.mtime, .entry = x.entry });
                 x.summary.directories += 1;
             },
             .file => try x.file(path, e, item.contents.?),
@@ -285,13 +327,23 @@ const Extraction = struct {
                 // Before the target is kept until the links are made.
                 if (target.len > name_.max_len) return x.fail(.unsafe_link, error.UnsafeLink);
                 if (x.options.links == .contained) name_.checkLink(path, target) catch return x.fail(.unsafe_link, error.UnsafeLink);
-                try x.symlinks.append(x.gpa, .{ .path = try x.keep(path), .target = try x.keep(target), .entry = x.entry });
+                try x.late.append(x.gpa, .{ .path = try x.take(path, null), .entry = x.entry, .to = .{ .symbolic = try x.keep(target) } });
+                x.summary.links += 1;
             },
             .hardlink => {
                 if (x.options.links == .refuse) return x.fail(.unsafe_link, error.UnsafeLink);
                 var target_buffer: [name_.max_len]u8 = undefined;
                 const target = (name_.check(e.link, &target_buffer) catch return x.fail(.unsafe_link, error.UnsafeLink)) orelse return x.fail(.unsafe_link, error.UnsafeLink);
-                try x.hardlinks.append(x.gpa, .{ .path = try x.keep(path), .target = try x.keep(target), .entry = x.entry });
+                // The file the name holds now, whatever is made of it later.
+                if (x.names.getEntry(target)) |from| if (from.value_ptr.file) |id| {
+                    from.value_ptr.wanted = true;
+                    const held = from.key_ptr.*;
+                    try x.hardlinks.append(x.gpa, .{ .path = try x.take(path, id), .entry = x.entry, .to = .{ .file = .{ .path = held, .id = id } } });
+                    x.summary.links += 1;
+                    return;
+                };
+                try x.late.append(x.gpa, .{ .path = try x.take(path, null), .entry = x.entry, .to = .{ .name = try x.keep(target) } });
+                x.summary.links += 1;
             },
             .character_device, .block_device, .fifo, .other => switch (x.options.specials) {
                 .refuse => return x.fail(.special, error.Special),
@@ -304,13 +356,15 @@ const Extraction = struct {
     /// when its batch commits, so a name that was a link is replaced,
     /// never followed; or written in place (`Place.in_place`).
     fn file(x: *Extraction, path: []const u8, e: Entry, contents: *Io.Reader) Error!void {
+        // A hard link takes the file this one replaces.
+        if (x.names.get(path)) |name| if (name.wanted) try x.linkWritten();
         const split = splitPath(path);
         const parent = try x.dirOf(split.dir, true);
         // After the parent: the directories made for it take slots too.
         try x.room();
         const p = x.publish;
         // The batch borrows the name until it commits.
-        const kept = try x.keep(path);
+        const kept = try x.take(path, null);
         const base = splitPath(kept).base;
         const pending = &p.pendings[p.pending_count];
         var create: airlock.CreateOptions = .{ .mode = .{ .exact = permissions(x.fileMode(e.mode)) } };
@@ -349,7 +403,9 @@ const Extraction = struct {
         in_batch = true;
         p.pending_count += 1;
         x.added(x.entry);
-        try x.written.put(x.gpa, kept, id);
+        const name = x.names.getPtr(kept).?;
+        name.file = id;
+        name.placed = x.entry;
         x.summary.files += 1;
     }
 
@@ -417,56 +473,88 @@ const Extraction = struct {
         };
     }
 
-    /// Symbolic links, their targets checked as their entries were read,
-    /// then hard links, after every file: no later entry is ever written
-    /// through one.
+    /// The links still to make, in the archive's order and after every file:
+    /// no entry is ever written through one.
     fn links(x: *Extraction) Error!void {
-        for (x.symlinks.items) |l| {
-            x.entry = l.entry;
-            const split = splitPath(l.path);
-            const parent = try x.dirOf(split.dir, true);
-            // Made durable with the batch, through its directory.
-            _ = try airlock.symLink(x.io, parent, l.target, split.base, .{ .sync = .{ .level = .none } });
-            // A file this extraction wrote of the name is gone, the link in
-            // its place: a hard link to the name would link the link itself,
-            // whose target was checked only where it stands and can lead
-            // out from a shallower name.
-            _ = x.written.remove(l.path);
-            try x.touch(split.dir, l.entry);
-            x.summary.links += 1;
+        const written = x.hardlinks.items;
+        var next: usize = 0;
+        for (x.late.items) |l| {
+            while (next < written.len and written[next].entry < l.entry) : (next += 1) try x.link(written[next]);
+            try x.link(l);
         }
-        for (x.hardlinks.items) |l| {
-            x.entry = l.entry;
-            const id = x.written.get(l.target) orelse return x.fail(.unsafe_link, error.UnsafeLink);
-            const from = splitPath(l.target);
-            const to = splitPath(l.path);
-            // Room for both at once, so opening the second never closes the
-            // first.
-            try x.reserve(depth(from.dir) + depth(to.dir));
-            const from_dir = try x.openPath(from.dir, false);
-            // The name still holds the file written there, the link itself
-            // asked and never followed: a link (which `hardLink` would link
-            // itself), a directory, or any other file is refused, whatever
-            // the bookkeeping says.
-            if (!try x.holds(from_dir, from.base, id)) return x.fail(.unsafe_link, error.UnsafeLink);
-            const to_dir = try x.openPath(to.dir, true);
-            // The file is under the new name already, which may be the old
-            // one: removing it could remove the file.
-            if (try x.holds(to_dir, to.base, id)) {
-                x.summary.links += 1;
-                continue;
-            }
+        for (written[next..]) |l| try x.link(l);
+    }
+
+    /// The hard links to files written so far, before one of those files is
+    /// replaced. A file written later over such a link replaces it, as it
+    /// would any file: nothing is written through a hard link.
+    fn linkWritten(x: *Extraction) Error!void {
+        const entry = x.entry;
+        // A link's failure keeps the link's entry, already on the diagnostic.
+        defer x.entry = entry;
+        // Published, so that a link may name them.
+        try x.commit();
+        for (x.hardlinks.items) |l| try x.link(l);
+        x.hardlinks.clearRetainingCapacity();
+    }
+
+    /// Makes one link, unless a later entry's file or directory has its name.
+    fn link(x: *Extraction, l: Link) Error!void {
+        x.entry = l.entry;
+        const name = x.names.getPtr(l.path).?;
+        const replaced = if (name.placed) |at| at > l.entry else false;
+        switch (l.to) {
+            // Its target was checked as the entry was read.
+            .symbolic => |target| if (!replaced) {
+                const split = splitPath(l.path);
+                const parent = try x.dirOf(split.dir, true);
+                // Made durable with the batch, through its directory.
+                _ = try airlock.symLink(x.io, parent, target, split.base, .{ .sync = .{ .level = .none } });
+                // A file this extraction wrote of the name is gone, the link
+                // in its place: a hard link to the name would link the link
+                // itself, whose target was checked only where it stands and
+                // can lead out from a shallower name.
+                name.file = null;
+                try x.touch(split.dir, l.entry);
+            },
+            .file => |from| {
+                x.names.getPtr(from.path).?.wanted = false;
+                if (!replaced) try x.hardLink(l, from.path, from.id);
+            },
+            .name => |target| if (!replaced) {
+                const held = if (x.names.get(target)) |from| from.file else null;
+                const id = held orelse return x.fail(.unsafe_link, error.UnsafeLink);
+                try x.hardLink(l, target, id);
+                name.file = id;
+            },
+        }
+    }
+
+    /// Makes the hard link `l` to the file `id` under the name `target`.
+    fn hardLink(x: *Extraction, l: Link, target: []const u8, id: airlock.FileId) Error!void {
+        const from = splitPath(target);
+        const to = splitPath(l.path);
+        // Room for both at once, so opening the second never closes the
+        // first.
+        try x.reserve(depth(from.dir) + depth(to.dir));
+        const from_dir = try x.openPath(from.dir, false);
+        // The name still holds the file written there, the link itself
+        // asked and never followed: a link (which `airlock.hardLink` would
+        // link itself), a directory, or any other file is refused, whatever
+        // the bookkeeping says.
+        if (!try x.holds(from_dir, from.base, id)) return x.fail(.unsafe_link, error.UnsafeLink);
+        const to_dir = try x.openPath(to.dir, true);
+        // The file is under the new name already, which may be the old
+        // one: removing it could remove the file.
+        if (!try x.holds(to_dir, to.base, id)) {
             to_dir.deleteFile(x.io, to.base) catch |err| switch (err) {
                 error.FileNotFound => {},
                 else => |other| return other,
             };
             try airlock.hardLink(x.io, from_dir, from.base, to_dir, to.base);
-            // A written file's name linked over now names the linked file,
-            // which a later hard link to it still finds.
-            if (x.written.getPtr(l.path)) |at| at.* = id;
             try x.touch(to.dir, l.entry);
-            x.summary.links += 1;
         }
+        x.names.getPtr(l.path).?.placed = l.entry;
     }
 
     /// Whether the name `base` of `dir`, not followed, is the file `id`.

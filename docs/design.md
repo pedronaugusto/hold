@@ -48,7 +48,11 @@ The rules hold by default; turning one off takes an option whose name says it is
    (airlock's `FileId`, read from the file as it is written) is compared with what the name
    holds, read without following a link. Otherwise a symbolic link made over the file would
    be hard-linked itself, its target checked only where the archive put it, and from a
-   shallower name it leads out (0.2.1 and before). Links are made after every file, so no later entry is written through one. Two
+   shallower name it leads out (0.2.1 and before). Links are made after every file, in the
+   archive's order, so no later entry is written through one. The last entry of a name stands,
+   as an extractor that makes each entry in turn leaves it: a link whose name a later file or
+   directory took is not made, and the hard links to a file are made before a later entry
+   replaces it. A write over a hard link replaces the name and never writes through it. Two
    names that fold together on a case-insensitive filesystem route no write anywhere new,
    since no write follows a link.
 3. **Bombs.** Every byte written was declared first. A declared size is enforced exactly:
@@ -74,7 +78,7 @@ The rules hold by default; turning one off takes an option whose name says it is
 6. **Durability.** Each file is written to a temp and published by rename, made durable
    `batch_len` (32) at a time in one airlock `Batch` at the caller's `level` (`.none` by
    default, as every rival): a file sync each, one barrier, the renames in order, each
-   directory touched once. Hard links follow once every file is published; links and
+   directory touched once. Hard links follow once the files they name are published; links and
    directory times and permissions come last, in a final batch. A failure discards the open
    batch: nothing half-written is published. `place = .in_place`, for `level = .none` only,
    is the fast mode: each file created under its own name, exclusively (airlock's

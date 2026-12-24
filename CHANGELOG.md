@@ -18,6 +18,9 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The last entry of a name is the one an extraction leaves: a symbolic or hard link that a later file or directory of
+  its name replaces, as in an archive `tar -r` has added to, is not made over it. A hard link holds the file its
+  target named at the link's entry, not one a later entry put there.
 - On Windows, extraction refuses every device name, in an entry's name (`error.UnsafeName`) and in a symbolic
   link's target (`error.UnsafeLink`): one with spaces before its extension (`NUL .txt`), and `COM` or `LPT` with a
   zero or a superscript one, two or three, were taken as ordinary names.
@@ -68,7 +71,7 @@ follow [Semantic Versioning](https://semver.org/).
 - Deriving an encrypted 7z's key, 2^24 rounds at most, ends at a cancel: `sevenz.Archive.open` and `contents` return
   `error.Canceled`, and so does `extract`.
 - `Limits.directory` bounds the names and link targets an extraction keeps until it ends, all entries together
-  (`error.LimitExceeded`, `directory_limit` on the `Diagnostic`). A file's name is kept once.
+  (`error.LimitExceeded`, `directory_limit` on the `Diagnostic`). A name is kept once, however many entries it has.
 - `Limits.entries` bounds a 7z header's folders and substreams as it does its entries, and its packed streams and
   coders at eight times as many (`error.LimitExceeded`). A CRC record or a file record given twice is
   `error.Invalid`.

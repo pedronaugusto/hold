@@ -237,6 +237,99 @@ test "a hard link to a written name a later file or hard link replaced links wha
     }
 }
 
+test "a file or a directory over an earlier link of its name stands, and the link is not made" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // As `tar -r` leaves them: the newer entry of a name after the older.
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "a" }, .contents = "one" },
+        .{ .entry = .{ .name = "b", .kind = .hardlink, .link = "a" } },
+        .{ .entry = .{ .name = "x", .kind = .symlink, .link = "a" } },
+        .{ .entry = .{ .name = "d", .kind = .symlink, .link = "a" } },
+        .{ .entry = .{ .name = "b" }, .contents = "two" },
+        .{ .entry = .{ .name = "x" }, .contents = "new" },
+        .{ .entry = .{ .name = "d/", .kind = .directory } },
+        .{ .entry = .{ .name = "d/f" }, .contents = "in" },
+    });
+    defer gpa.free(archive);
+    for ([_]hold.Extract.Place{ .rename, .in_place }) |place| {
+        try tmp.dir.createDirPath(io, "dest");
+        const dest = try tmp.dir.openDir(io, "dest", .{});
+        defer dest.close(io);
+        const summary = try extractTar(dest, archive, .{ .place = place });
+        try std.testing.expectEqual(@as(u64, 4), summary.files);
+        try std.testing.expectEqual(@as(u64, 3), summary.links);
+        var buf: [8]u8 = undefined;
+        try std.testing.expectEqualStrings("one", try readFile(dest, "a", &buf));
+        try std.testing.expectEqualStrings("two", try readFile(dest, "b", &buf));
+        try std.testing.expectEqualStrings("new", try readFile(dest, "x", &buf));
+        try std.testing.expectEqualStrings("in", try readFile(dest, "d/f", &buf));
+        const st = try dest.statFile(io, "x", .{ .follow_symlinks = false });
+        try std.testing.expectEqual(std.Io.File.Kind.file, st.kind);
+        try tmp.dir.deleteTree(io, "dest");
+    }
+}
+
+test "a hard link names the file its target held at its entry, whatever takes the name later" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "a" }, .contents = "v1" },
+        .{ .entry = .{ .name = "h", .kind = .hardlink, .link = "a" } },
+        // Through a hard link, and one whose own name a file takes later.
+        .{ .entry = .{ .name = "i", .kind = .hardlink, .link = "h" } },
+        .{ .entry = .{ .name = "a" }, .contents = "v2" },
+        .{ .entry = .{ .name = "j", .kind = .hardlink, .link = "a" } },
+        .{ .entry = .{ .name = "k", .kind = .hardlink, .link = "h" } },
+        .{ .entry = .{ .name = "h" }, .contents = "v3" },
+        // Made at the end, before the hard link that takes `a` again.
+        .{ .entry = .{ .name = "l", .kind = .hardlink, .link = "a" } },
+        .{ .entry = .{ .name = "a", .kind = .hardlink, .link = "h" } },
+    });
+    defer gpa.free(archive);
+    for ([_]hold.Extract.Place{ .rename, .in_place }) |place| {
+        try tmp.dir.createDirPath(io, "dest");
+        const dest = try tmp.dir.openDir(io, "dest", .{});
+        defer dest.close(io);
+        const summary = try extractTar(dest, archive, .{ .place = place });
+        try std.testing.expectEqual(@as(u64, 6), summary.links);
+        var buf: [8]u8 = undefined;
+        for ([_][2][]const u8{ .{ "i", "v1" }, .{ "k", "v1" }, .{ "j", "v2" }, .{ "l", "v2" }, .{ "h", "v3" }, .{ "a", "v3" } }) |want| {
+            try std.testing.expectEqualStrings(want[1], try readFile(dest, want[0], &buf));
+        }
+        try tmp.dir.deleteTree(io, "dest");
+    }
+}
+
+test "links of one name are made in the archive's order, a symbolic one over a hard one and the other way" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    if (!try linksAllowed(tmp.dir)) return error.SkipZigTest;
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "f" }, .contents = "data" },
+        .{ .entry = .{ .name = "s", .kind = .hardlink, .link = "f" } },
+        .{ .entry = .{ .name = "s", .kind = .symlink, .link = "g" } },
+        .{ .entry = .{ .name = "h", .kind = .symlink, .link = "g" } },
+        .{ .entry = .{ .name = "h", .kind = .hardlink, .link = "f" } },
+        // A link takes the file before a symbolic link takes its name.
+        .{ .entry = .{ .name = "f", .kind = .symlink, .link = "h" } },
+    });
+    defer gpa.free(archive);
+    _ = try extractTar(tmp.dir, archive, .{});
+    var buf: [8]u8 = undefined;
+    try std.testing.expectEqualStrings("g", buf[0..try tmp.dir.readLink(io, "s", &buf)]);
+    const st = try tmp.dir.statFile(io, "h", .{ .follow_symlinks = false });
+    try std.testing.expectEqual(std.Io.File.Kind.file, st.kind);
+    try std.testing.expectEqualStrings("data", try readFile(tmp.dir, "h", &buf));
+    try std.testing.expectEqualStrings("h", buf[0..try tmp.dir.readLink(io, "f", &buf)]);
+}
+
 test "a zip's symbolic link over a written file is made only where it stays inside: zip and 7z carry no hard links" {
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -298,8 +391,9 @@ test "the names and link targets an extraction keeps are held to the bound on a 
         .{ .entry = .{ .name = "h", .kind = .hardlink, .link = "d/f" } },
     });
     defer gpa.free(archive);
-    // `d`, `d/f`, then each link's name and target, each once.
-    const kept = 1 + 3 + 4 + 4;
+    // `d`, `d/f`, the symbolic link's name and target, and the hard link's
+    // name: its target is a name kept already.
+    const kept = 1 + 3 + 4 + 1;
     for ([_]u64{ kept, kept - 1 }) |bound| {
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
