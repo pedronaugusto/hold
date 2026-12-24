@@ -61,6 +61,8 @@ follow [Semantic Versioning](https://semver.org/).
   header is read where it starts.
 - `tar.Reader` interprets pax sparse records only for an entry that has contents: on a directory, a link or a
   device they are passed over.
+- `tar.Writer` refuses a file whose name ends in `/` with `error.Unrepresentable`: readers take it for a directory and
+  its contents for the next entry's header. A directory is written as `.directory`.
 - `tar.Reader` reads a file whose name ends in `/` as a directory in every dialect, as libarchive does and as it did
   in v7: it has no contents, whatever its size field says, and the next header follows its own.
 - `tar.Reader` refuses a pax `size`, `GNU.sparse.size` or `GNU.sparse.realsize` past what an i64 holds

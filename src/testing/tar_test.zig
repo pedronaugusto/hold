@@ -400,6 +400,8 @@ test "a GNU entry refused after its long name writes nothing of itself" {
     try std.testing.expectError(error.Unrepresentable, tw.add(.{ .entry = .{ .name = &long, .uname = &rep('u', 40) } }, ""));
     try std.testing.expectError(error.Unrepresentable, tw.add(.{ .entry = .{ .name = &long }, .records = &.{.{ .key = "a", .value = "b" }} }, ""));
     try std.testing.expectError(error.Unrepresentable, tw.add(.{ .entry = .{ .name = "h", .kind = .hardlink, .link = &long } }, "data"));
+    try std.testing.expectError(error.Unrepresentable, tw.add(.{ .entry = .{ .name = "d/" } }, "data"));
+    try std.testing.expectError(error.Unrepresentable, tw.add(.{ .entry = .{ .name = "d/" } }, ""));
     try std.testing.expectEqual(@as(usize, 0), out.written().len);
     try tw.add(.{ .entry = .{ .name = "short.txt", .kind = .symlink, .link = &long } }, "");
     try tw.add(.{ .entry = .{ .name = &long } }, "");

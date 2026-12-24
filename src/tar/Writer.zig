@@ -81,7 +81,9 @@ pub const BeginError = error{
     /// The dialect cannot hold a field (ustar), or a field is out of every
     /// dialect's range: a name or link with a NUL, a device number past
     /// what a header holds, an `other` entry; or contents on a hard link
-    /// outside pax, whose readers alone look for them. Nothing was written.
+    /// outside pax, whose readers alone look for them. Or the entry is a file
+    /// whose name ends in `/`, which readers take for a directory. Nothing was
+    /// written.
     Unrepresentable,
     WriteFailed,
 };
@@ -111,6 +113,8 @@ pub fn begin(w: *Writer, h: Header) BeginError!void {
     aegis.assert.invariant(!w.finished, "no entry begins after finish");
     const e = h.entry;
     if (e.kind == .other) return error.Unrepresentable;
+    // Every reader takes one for a directory, and its contents for the next header.
+    if (e.kind == .file and std.mem.endsWith(u8, e.name, "/")) return error.Unrepresentable;
     if (std.mem.findScalar(u8, e.name, 0) != null or std.mem.findScalar(u8, e.link, 0) != null) return error.Unrepresentable;
     const size: u64 = switch (e.kind) {
         .file, .hardlink => e.size,
