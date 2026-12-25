@@ -146,7 +146,7 @@ pub const Error = error{
 const max_coders = 64;
 const max_streams = 64;
 /// Which of a folder's in-streams, or out-streams, are bound.
-const StreamSet = std.StaticBitSet(max_streams);
+const StreamSet = std.bit_set.Static(max_streams);
 /// The packed streams, and the coders, an entry's own folder may take where
 /// `Limits.entries` is reached: BCJ2 over three compressed streams, each
 /// of the four packed ones encrypted, is eight coders.
@@ -506,7 +506,7 @@ pub const Parser = struct {
         var anti: ?[]bool = null;
         // The records met, from `empty_stream` to `attributes`: each is
         // allocated for once.
-        var met: std.StaticBitSet(id.attributes - id.empty_stream + 1) = .empty;
+        var met: std.bit_set.Static(id.attributes - id.empty_stream + 1) = .empty;
         while (true) {
             const t = try p.number();
             if (t == id.end) break;
