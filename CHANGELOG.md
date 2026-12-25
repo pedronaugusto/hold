@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Breaking
 
 - `zip.Writer.encoder`, private, is an optional: null outside an entry written through it.
@@ -24,6 +26,10 @@ follow [Semantic Versioning](https://semver.org/).
 - `zip.Writer.EndError` has no `OutOfMemory`: `begin`, `beginRaw` and `add` take the memory of an entry's central
   record before they write any of it. So `zip.Writer.end` and `zip.Writer.finish` return none; `zip.Writer.add` still
   does.
+
+### Changed
+
+- Pins aegis 0.6.0, warp 0.6.0, airlock 0.9.0 and xenoglyph 0.7.0.
 
 ### Fixed
 
