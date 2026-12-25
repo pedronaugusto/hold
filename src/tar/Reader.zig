@@ -53,8 +53,9 @@ joined: [header.prefix.len + 1 + header.name.len]u8 = undefined,
 local: []u8 = &.{},
 long_name: []u8 = &.{},
 long_link: []u8 = &.{},
-/// Private: the pax records every later entry takes, each key once with
-/// its last value, the two one allocation; and their length as records.
+/// Private: the pax records every later entry takes, each key once: by the
+/// key, its one allocation, the key and then its last value; and their
+/// length as records.
 global: Globals = .empty,
 global_len: u64 = 0,
 /// Private: the current entry's sparse map, empty for a plain file.
@@ -101,7 +102,7 @@ pub fn init(gpa: Allocator, input: *Io.Reader, buffer: []u8, options: Options) R
 
 pub fn deinit(r: *Reader) void {
     r.releaseExtensions();
-    for (r.global.keys(), r.global.values()) |key, v| r.gpa.free(allocated(key, v));
+    for (r.global.values()) |held| r.gpa.free(held);
     r.global.deinit(r.gpa);
     r.sparse.deinit(r.gpa);
     r.* = undefined;
@@ -210,7 +211,8 @@ pub const Records = struct {
         // Checked when they were read.
         if (it.local.next() catch aegis.assert.never("checked by checkRecords")) |rec| return rec;
         const kept = it.global.next() orelse return null;
-        return .{ .key = kept.key_ptr.*, .value = kept.value_ptr.* };
+        const key = kept.key_ptr.*;
+        return .{ .key = key, .value = kept.value_ptr.*[key.len..] };
     }
 };
 
@@ -284,30 +286,30 @@ fn mergeGlobal(r: *Reader, data: []const u8, at: u64) NextError!void {
     while (it.next() catch aegis.assert.never("checked by checkRecords")) |rec| {
         if (rec.value.len == 0) {
             const old = r.global.fetchSwapRemove(rec.key) orelse continue;
-            r.global_len -= pax.recordLen(old.key, old.value);
-            r.gpa.free(allocated(old.key, old.value));
+            r.global_len -= pax.recordLen(old.key, old.value[old.key.len..]);
+            r.gpa.free(old.value);
             continue;
         }
-        if (r.global.get(rec.key)) |v| if (std.mem.eql(u8, v, rec.value)) continue;
+        if (r.globalValue(rec.key)) |v| if (std.mem.eql(u8, v, rec.value)) continue;
         const kept = try r.gpa.alloc(u8, rec.key.len + rec.value.len);
         errdefer r.gpa.free(kept);
         @memcpy(kept[0..rec.key.len], rec.key);
         @memcpy(kept[rec.key.len..], rec.value);
         const slot = try r.global.getOrPut(r.gpa, kept[0..rec.key.len]);
         if (slot.found_existing) {
-            r.global_len -= pax.recordLen(slot.key_ptr.*, slot.value_ptr.*);
-            r.gpa.free(allocated(slot.key_ptr.*, slot.value_ptr.*));
+            r.global_len -= pax.recordLen(slot.key_ptr.*, slot.value_ptr.*[slot.key_ptr.len..]);
+            r.gpa.free(slot.value_ptr.*);
         }
         slot.key_ptr.* = kept[0..rec.key.len];
-        slot.value_ptr.* = kept[rec.key.len..];
+        slot.value_ptr.* = kept;
         r.global_len += pax.recordLen(rec.key, rec.value);
     }
     if (Limits.over(r.options.limits.header, r.global_len)) return r.fail(at, .header_limit, error.LimitExceeded);
 }
 
-/// The one allocation a global record's key and value are.
-fn allocated(key: []const u8, v: []const u8) []const u8 {
-    return key.ptr[0 .. key.len + v.len];
+/// The global record's value for `key`.
+fn globalValue(r: *const Reader, key: []const u8) ?[]const u8 {
+    return (r.global.get(key) orelse return null)[key.len..];
 }
 
 /// The last value `data` gives `key`.
@@ -324,7 +326,7 @@ fn find(data: []const u8, key: []const u8) ?[]const u8 {
 /// one's; an empty local value unsets the global one.
 fn value(r: *const Reader, key: []const u8) ?[]const u8 {
     if (find(r.local, key)) |v| return if (v.len == 0) null else v;
-    return r.global.get(key);
+    return r.globalValue(key);
 }
 
 /// The value of a sparse record, `GNU.sparse.<name>`: the entry's own only,
