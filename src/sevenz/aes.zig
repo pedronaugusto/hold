@@ -114,7 +114,7 @@ pub const Key = struct {
         var from = aegis.Secret([32]u8).init(@splat(0));
         defer from.deinit();
         h.exposeMut().final(from.exposeMut());
-        if (k.derived and crypto.timing_safe.eql([32]u8, k.from.expose().*, from.expose().*)) return &k.secret;
+        if (k.derived and aegis.secret.equal(32, k.from.expose(), from.expose()).declassify("whether the key held is this password's")) return &k.secret;
         k.derived = false;
         try deriveKey(io, props, password, &k.secret);
         k.from.exposeMut().* = from.expose().*;
