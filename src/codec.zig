@@ -153,7 +153,7 @@ pub const Decoder = struct {
     /// distance reaches before the start.
     fn initLzma(d: *Decoder, input: *Io.Reader, properties: ?warp.lzma.Properties, dictionary: u32, options: Options) DecodeError!void {
         const held = @min(dictionary, options.size orelse dictionary);
-        const window = warp.lzma.Decompress.windowLength(held);
+        const window = warp.lzma.Decompress.windowNeeded(held);
         if (Limits.over(options.limits.window, window)) return error.LimitExceeded;
         d.buffer = try d.gpa.alignedAlloc(u8, .@"4", read_len + window);
         const format: warp.lzma.Decompress.Format = if (properties) |p| .{ .lzma1 = .{ .properties = p, .dictionary = held, .size = options.size } } else .{ .lzma2 = .{ .dictionary = held } };
@@ -440,5 +440,16 @@ test "an LZMA window is no larger than the declared contents" {
     // 1 GiB declared, 100 bytes of contents: the window is LZMA's least.
     try d.init(gpa, .{ .lzma2 = .{ .dictionary = 1 << 30 } }, &in, .{ .size = 100 });
     defer d.deinit();
-    try std.testing.expectEqual(Decoder.read_len + warp.lzma.Decompress.windowLength(100), d.buffer.len);
+    try std.testing.expectEqual(Decoder.read_len + warp.lzma.Decompress.windowNeeded(100), d.buffer.len);
+}
+
+test "an LZMA window is the dictionary named, so a limit of that many bytes takes it" {
+    const gpa = std.testing.allocator;
+    // Not a size an encoder's header names: the next one is 128 KiB.
+    const dictionary = 100_000;
+    var d: Decoder = undefined;
+    var in: Io.Reader = .fixed("");
+    try d.init(gpa, .{ .lzma2 = .{ .dictionary = dictionary } }, &in, .{ .limits = .{ .window = .fromRaw(dictionary) } });
+    defer d.deinit();
+    try std.testing.expectEqual(Decoder.read_len + dictionary, d.buffer.len);
 }
