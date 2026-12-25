@@ -14,11 +14,16 @@ follow [Semantic Versioning](https://semver.org/).
   (`tar.Reader.Globals`), where they were the records encoded.
 - `sevenz.Archive.open` takes an `Io` first (`open(io, gpa, source, options)`), kept until `deinit`: deriving a key
   is canceled through it.
-- `sevenz.Archive.Cursor`, private, has no `key`: the archive keeps it.
+- `sevenz.Archive.Cursor.key`, private, is gone: the archive keeps the key. A `sevenz.Archive` made field by field, and
+  not by `open`, needs its `io`.
+- A `zip.Stream` made field by field, and not by `init`, needs its private `ahead`, the reader over an input whose own
+  buffer is too small.
 - `tar.Writer.EndError`, and `tar.Writer.FinishError` with it, have `TooLong`: contents past the entry's size that
-  were still in the writer's buffer, which `end` gave as `error.WriteFailed`.
+  were still in the writer's buffer, which `end` gave as `error.WriteFailed`. `tar.Writer.end`, `tar.Writer.add` and
+  `tar.Writer.finish` return it.
 - `zip.Writer.EndError` has no `OutOfMemory`: `begin`, `beginRaw` and `add` take the memory of an entry's central
-  record before they write any of it.
+  record before they write any of it. So `zip.Writer.end` and `zip.Writer.finish` return none; `zip.Writer.add` still
+  does.
 
 ### Fixed
 
