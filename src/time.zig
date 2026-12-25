@@ -44,7 +44,7 @@ pub fn fromFiletime(ticks: u64) Io.Timestamp {
 pub fn withinFiletime(t: Io.Timestamp) Io.Timestamp {
     const first = fromFiletime(1);
     const last = fromFiletime(std.math.maxInt(i64));
-    return .fromNanoseconds(std.math.clamp(t.nanoseconds, first.nanoseconds, last.nanoseconds));
+    return if (t.compare(.lt, first)) first else if (t.compare(.gt, last)) last else t;
 }
 
 /// A time as pax writes it: a sign, then the magnitude's whole seconds and
