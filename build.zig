@@ -71,6 +71,13 @@ pub fn dev(b: *std.Build, tools: type) void {
     b.step("testdata-index", "Write testdata/testdata.zig, the interop corpus's index").dependOn(&index_run.step);
     check.dependOn(&index.step);
 
+    // A project that depends on hold by path, with only the packages hold
+    // needs: the build a consumer gets.
+    tools.preflight.addConsumerCheck(b, p, .{
+        .package = "hold",
+        .program = p.path("ci/consumer.zig"),
+        .modules = &.{"hold"},
+    });
     tools.preflight.addCi(b, p, .{
         .tests = test_step,
         // The release tier fuzzes every parser.
@@ -83,13 +90,6 @@ pub fn dev(b: *std.Build, tools: type) void {
             .target = target,
             .optimize = optimize,
         },
-    });
-    // A project that depends on hold by path, with only the packages hold
-    // needs: the build a consumer gets.
-    tools.preflight.addConsumerCheck(b, p, .{
-        .package = "hold",
-        .program = p.path("ci/consumer.zig"),
-        .modules = &.{"hold"},
     });
 }
 

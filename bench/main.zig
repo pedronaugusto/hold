@@ -28,7 +28,7 @@ const Tree = struct {
     name: []const u8,
     names: []const []const u8,
     files: []const []const u8,
-    total: u64,
+    total: usize,
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -73,7 +73,7 @@ const Session = struct {
         const r = prng.random();
         var names: std.ArrayList([]const u8) = .empty;
         var files: std.ArrayList([]const u8) = .empty;
-        var total: u64 = 0;
+        var total: usize = 0;
         if (comptime std.mem.eql(u8, which, "tree")) {
             const count: usize = if (small) 20 else 2000;
             for (0..count) |n| {
@@ -196,7 +196,8 @@ const Context = struct {
     }
 
     fn run(c: *Context, units: u64) Error!void {
-        for (0..units) |_| switch (c.op) {
+        var done: u64 = 0;
+        while (done < units) : (done += 1) switch (c.op) {
             .tar_read => try c.tarRead(),
             .tar_write => _ = try tarInto(c.out, c.tree),
             .zip_read => try c.zipRead(),

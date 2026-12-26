@@ -46,7 +46,7 @@ fn draw(s: *shakedown.Source, out: []u8, examples: []const []const u8) []u8 {
 fn drain(r: *std.Io.Reader) error{ ReadFailed, WriteFailed }!u64 {
     var space: [512]u8 = undefined;
     var sink: std.Io.Writer.Discarding = .init(&space);
-    var total: u64 = 0;
+    var total: usize = 0;
     while (total < most_read) {
         total += r.stream(&sink.writer, .limited(most_read - total)) catch |e| switch (e) {
             error.EndOfStream => return total,
