@@ -6,6 +6,10 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Pins warp 0.7.0.
+
 ## [0.3.0] - 2026-12-25
 
 ### Breaking
