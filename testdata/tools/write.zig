@@ -35,9 +35,9 @@ pub fn main(init: std.process.Init) !void {
     };
 
     var out_buffer: [4096]u8 = undefined;
-    var stdout = std.Io.File.stdout().writer(io, &out_buffer);
+    var stdout = std.Io.File.stdout().writerStreaming(io, &out_buffer);
     for ([_]hold.tar.Writer.Format{ .ustar, .pax, .gnu }) |format| {
-        const name = try std.fmt.allocPrint(gpa, "{s}.tar", .{@tagName(format)});
+        const name = try gpa.print("{s}.tar", .{@tagName(format)});
         defer gpa.free(name);
         const file = try dir.createFile(io, name, .{});
         defer file.close(io);
