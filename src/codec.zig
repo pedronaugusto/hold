@@ -324,6 +324,24 @@ const Zstd = struct {
     }
 };
 
+/// warp's LZMA options for `level`, liblzma's presets 0 to 9 and 6 where it is
+/// null. The dictionary is no greater than contents of `most` bytes can use,
+/// rounded up to a size LZMA2's one byte can name: 2^n or 3 * 2^n.
+pub fn lzmaOptions(level: ?i32, most: ?u64) warp.lzma.Compressor.Options {
+    var o: warp.lzma.Compressor.Options = .preset(@intCast(std.math.clamp(level orelse 6, 0, 9)), false);
+    const wanted = most orelse return o;
+    var dictionary: u32 = warp.lzma.Compressor.dictionary_min;
+    while (dictionary < o.dictionary and dictionary < wanted) {
+        dictionary += if (std.math.isPowerOfTwo(dictionary)) dictionary / 2 else dictionary / 3;
+    }
+    o.dictionary = dictionary;
+    return o;
+}
+
+/// What leads zip's LZMA stream (APPNOTE 5.8.8): the version of the LZMA SDK
+/// that wrote it, the properties' length, and raw LZMA's five bytes of them.
+const zip_lzma_lead = 9;
+
 pub const EncodeError = error{
     /// warp has no encoder for the method.
     UnsupportedMethod,
@@ -336,28 +354,54 @@ pub const Encoder = struct {
     gpa: Allocator,
     state: State,
     staging: []u8 = &.{},
+    output: *Io.Writer,
+    /// What `start` writes before the stream.
+    lead: [zip_lzma_lead]u8 = undefined,
+    lead_len: u8 = 0,
 
     const State = union(enum) {
         stored: *Io.Writer,
         deflate: struct { engine: warp.Deflate, writer: warp.Deflate.Writer },
         zstd: struct { engine: warp.zstd.Compress, writer: warp.zstd.Compress.Writer },
+        lzma: struct { engine: warp.lzma.Compress, writer: warp.lzma.Compress.Writer },
+        xz: struct { engine: warp.xz.Compress, writer: warp.xz.Compress.Writer },
     };
 
+    const staging_len = 16 * 1024;
+
     pub const Options = struct {
-        /// warp's level for the method: DEFLATE 0-12, zstd 1-22; null is
-        /// the method's default.
+        /// warp's level for the method: DEFLATE 0-12, zstd 1-22, LZMA and xz
+        /// 0-9; null is the method's default.
         level: ?i32 = null,
-        /// The contents' length when known, which zstd writes in its frame.
+        /// The contents' length when known: zstd writes it in its frame, and
+        /// LZMA and xz keep no more history than it.
         size: ?u64 = null,
     };
 
-    pub fn init(e: *Encoder, gpa: Allocator, method: Method, output: *Io.Writer, options: Options) EncodeError!void {
-        e.* = .{ .gpa = gpa, .state = .{ .stored = output } };
+    /// Writes nothing: `start` does, before the first of the contents.
+    pub fn init(e: *Encoder, gpa: Allocator, coder: Coder, output: *Io.Writer, options: Options) EncodeError!void {
+        e.* = .{ .gpa = gpa, .state = .{ .stored = output }, .output = output };
+        const pledged: ?aegis.units.Bytes(u64) = if (options.size) |n| .fromRaw(n) else null;
+        const method = switch (coder) {
+            .method => |m| m,
+            .lzma => |l| {
+                var o = lzmaOptions(options.level, null);
+                o.properties = l.properties;
+                o.dictionary = l.dictionary;
+                return e.initLzma(.{ .lzma = o, .format = .{ .lzma1 = .{} }, .pledged_size = pledged });
+            },
+            .lzma2 => |l| {
+                var o = lzmaOptions(options.level, null);
+                o.dictionary = l.dictionary;
+                return e.initLzma(.{ .lzma = o, .format = .lzma2, .pledged_size = pledged });
+            },
+            .filter, .gzip, .lz4 => return error.UnsupportedMethod,
+        };
         switch (method) {
             .stored => {},
             .deflate => {
                 const level: u4 = @intCast(std.math.clamp(options.level orelse 6, 0, 12));
-                e.staging = try gpa.alloc(u8, 16 * 1024);
+                e.staging = try gpa.alloc(u8, staging_len);
                 errdefer gpa.free(e.staging);
                 const engine = warp.Deflate.init(gpa, .{ .level = level, .container = .raw }) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
@@ -368,32 +412,65 @@ pub const Encoder = struct {
             },
             .zstd => {
                 const level = std.math.clamp(options.level orelse warp.zstd.default_level, warp.zstd.min_level, warp.zstd.max_level);
-                e.staging = try gpa.alloc(u8, 16 * 1024);
+                e.staging = try gpa.alloc(u8, staging_len);
                 errdefer gpa.free(e.staging);
-                const pledged: ?aegis.units.Bytes(u64) = if (options.size) |n| .fromRaw(n) else null;
                 e.state = .{ .zstd = .{ .engine = try .init(gpa, .{ .level = level, .pledged_size = pledged }), .writer = undefined } };
                 e.state.zstd.writer = .init(&e.state.zstd.engine, output, e.staging);
             },
+            .lzma => {
+                // Its end marked, so that a forward reader finds it.
+                const o = lzmaOptions(options.level, options.size);
+                try e.initLzma(.{ .lzma = o, .format = .{ .lzma1 = .{ .end_marker = true } }, .pledged_size = pledged });
+                e.lead = .{ 9, 20, 5, 0, o.properties.encode(), 0, 0, 0, 0 };
+                std.mem.writeInt(u32, e.lead[5..9], o.dictionary, .little);
+                e.lead_len = zip_lzma_lead;
+            },
+            .xz => {
+                e.staging = try gpa.alloc(u8, staging_len);
+                errdefer gpa.free(e.staging);
+                const engine = warp.xz.Compress.init(gpa, .{ .lzma = lzmaOptions(options.level, options.size), .pledged_size = pledged }) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.InvalidOptions => aegis.assert.never("a preset with a dictionary within its own is valid"),
+                };
+                e.state = .{ .xz = .{ .engine = engine, .writer = undefined } };
+                e.state.xz.writer = .init(&e.state.xz.engine, output, e.staging);
+            },
             else => return error.UnsupportedMethod,
         }
+    }
+
+    fn initLzma(e: *Encoder, options: warp.lzma.Compress.Options) EncodeError!void {
+        e.staging = try e.gpa.alloc(u8, staging_len);
+        errdefer e.gpa.free(e.staging);
+        const engine = warp.lzma.Compress.init(e.gpa, options) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidOptions => aegis.assert.never("a preset with a dictionary within its own is valid"),
+        };
+        e.state = .{ .lzma = .{ .engine = engine, .writer = undefined } };
+        e.state.lzma.writer = .init(&e.state.lzma.engine, e.output, e.staging);
     }
 
     pub fn deinit(e: *Encoder) void {
         switch (e.state) {
             .stored => {},
             .deflate => |*s| s.engine.deinit(),
-            .zstd => |*s| s.engine.deinit(),
+            inline .zstd, .lzma, .xz => |*s| s.engine.deinit(),
         }
         e.gpa.free(e.staging);
         e.* = undefined;
+    }
+
+    /// What the method writes before its stream: zip's LZMA its properties,
+    /// the others nothing.
+    pub fn start(e: *Encoder) Io.Writer.Error!void {
+        try e.output.writeAll(e.lead[0..e.lead_len]);
     }
 
     /// Where the contents are written.
     pub fn writer(e: *Encoder) *Io.Writer {
         return switch (e.state) {
             .stored => |w| w,
-            .deflate => |*s| &s.writer.interface,
-            .zstd => |*s| &s.writer.interface,
+            inline .deflate, .zstd, .lzma, .xz => |*s| &s.writer.interface,
         };
     }
 
@@ -401,8 +478,7 @@ pub const Encoder = struct {
     pub fn finish(e: *Encoder) Io.Writer.Error!void {
         switch (e.state) {
             .stored => {},
-            .deflate => |*s| try s.writer.finish(),
-            .zstd => |*s| try s.writer.finish(),
+            inline .deflate, .zstd, .lzma, .xz => |*s| try s.writer.finish(),
         }
     }
 };
@@ -411,6 +487,18 @@ test "a method warp lacks is refused by name" {
     var d: Decoder = undefined;
     var in: Io.Reader = .fixed("");
     try std.testing.expectError(error.UnsupportedMethod, d.init(std.testing.allocator, .{ .method = .ppmd }, &in, .{}));
+    var e: Encoder = undefined;
+    var out: Io.Writer = .failing;
+    try std.testing.expectError(error.UnsupportedMethod, e.init(std.testing.allocator, .{ .method = .bzip2 }, &out, .{}));
+}
+
+test "a dictionary is no greater than the contents, and one LZMA2 can name" {
+    for ([_][2]u32{ .{ 0, 4096 }, .{ 4096, 4096 }, .{ 4097, 6144 }, .{ 6145, 8192 }, .{ 100_000, 128 << 10 }, .{ 130 << 10, 192 << 10 }, .{ 1 << 31, 8 << 20 } }) |c| {
+        try std.testing.expectEqual(c[1], lzmaOptions(null, c[0]).dictionary);
+    }
+    try std.testing.expectEqual(@as(u32, 8 << 20), lzmaOptions(null, null).dictionary);
+    try std.testing.expectEqual(@as(u32, 256 << 10), lzmaOptions(-3, null).dictionary);
+    try std.testing.expectEqual(@as(u32, 64 << 20), lzmaOptions(22, null).dictionary);
 }
 
 test "zip's LZMA header is read, and one that breaks it refused" {

@@ -44,8 +44,13 @@ pub const Zip64 = enum {
 
 pub const Header = struct {
     entry: Entry,
+    /// Stored, DEFLATE, zstd, LZMA or xz: warp encodes no other. DEFLATE is
+    /// what every reader has.
     method: Method = .deflate,
-    /// warp's level for the method; null is its default.
+    /// warp's level for the method: DEFLATE 0-12, zstd 1-22, LZMA and xz
+    /// 0-9; null is its default, 6 or for zstd 3. LZMA and xz hold ten
+    /// times or so of their dictionary while they compress: 8 MiB at level
+    /// 6, or `size` where that is less.
     level: ?i32 = null,
     /// The contents' length, when known before them.
     size: ?u64 = null,
@@ -212,13 +217,14 @@ pub fn begin(w: *Writer, h: Header) BeginError!*Io.Writer {
     const sealed = try w.makeSealer(h);
     errdefer w.releaseSealer();
     w.encoder = @as(codec.Encoder, undefined);
-    w.encoder.?.init(w.gpa, methodOf(h, null), if (sealed) &w.sealer.?.interface else &w.counter, .{ .level = h.level, .size = h.size }) catch |e| {
+    w.encoder.?.init(w.gpa, .{ .method = methodOf(h, null) }, if (sealed) &w.sealer.?.interface else &w.counter, .{ .level = h.level, .size = h.size }) catch |e| {
         w.encoder = null;
         return e;
     };
     errdefer w.releaseEncoder();
     try w.start(h, null, null);
     if (w.sealer) |sealer| try sealer.start();
+    try w.encoder.?.start();
     return &w.front;
 }
 
@@ -251,8 +257,9 @@ pub fn add(w: *Writer, h: Header, bytes: []const u8) (BeginError || EndError)!vo
     var squeezed: Io.Writer.Allocating = .init(w.gpa);
     defer squeezed.deinit();
     var enc: codec.Encoder = undefined;
-    try enc.init(w.gpa, header.method, &squeezed.writer, .{ .level = h.level, .size = contents.len });
+    try enc.init(w.gpa, .{ .method = header.method }, &squeezed.writer, .{ .level = h.level, .size = contents.len });
     defer enc.deinit();
+    enc.start() catch return error.OutOfMemory;
     enc.writer().writeAll(contents) catch return error.OutOfMemory;
     enc.finish() catch return error.OutOfMemory;
     var data: []const u8 = squeezed.written();
@@ -475,6 +482,8 @@ fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw) BeginError!void 
     };
     var flags: u16 = 0;
     if (descriptor) flags |= format.Flags.descriptor;
+    // The encoder's always is; a raw entry's bytes are the caller's to know.
+    if (method == .lzma and raw_info == null) flags |= format.Flags.lzma_eos;
     const utf8 = h.utf8 orelse (!text.isAscii(e.name) and text.validUtf8(e.name));
     if (utf8) flags |= format.Flags.utf8;
     if (sealed != null) flags |= format.Flags.encrypted;

@@ -109,9 +109,8 @@ hostile-input rules.
   and 256-bit) is read and written: it hides contents, not names, and the
   format's key derivation is weak, so the password has to be a long one.
   ZipCrypto, PKWARE's strong encryption and AES-192 are refused by name.
-  Methods: stored,
-  DEFLATE and zstd both ways; Deflate64, bzip2, LZMA and xz read. PPMd is
-  refused by name. A name without the UTF-8 flag is UTF-8 when it is
+  Methods: stored, DEFLATE, zstd, LZMA and xz both ways; Deflate64 and bzip2
+  read. PPMd is refused by name. A name without the UTF-8 flag is UTF-8 when it is
   well formed, code page 437 decoded when an MS-DOS host wrote it, and its
   bytes otherwise.
 - **7z**: read: encoded headers, solid folders of chained coders, empty

@@ -34,6 +34,9 @@ follow [Semantic Versioning](https://semver.org/).
   streamed. It hides and authenticates contents alone, and the format's key derivation is weak: see
   `zip.Writer.Encryption`.
 
+- `zip.Writer` writes the methods `.lzma` and `.xz`, an entry's dictionary no greater than its contents where their
+  length is known.
+
 ### Changed
 
 - An entry whose name is refused is refused before its contents are opened: `error.UnsafeName` where the same entry
