@@ -139,7 +139,9 @@ test "a hole is a hole once extracted, and counts against the total as the zeros
     var buffer: [8]u8 = undefined;
     try std.testing.expectEqual(@as(usize, 8), try f.readPositionalAll(io, &buffer, hole_len - 2));
     try std.testing.expectEqualStrings("\x00\x00data\x00\x00", &buffer);
-    if (try withHole(tmp.dir, "like it")) try std.testing.expect(startsWithHole(f));
+    // Told as skipped, and not passed, where there are no holes to see.
+    if (!try withHole(tmp.dir, "like it")) return error.SkipZigTest;
+    try std.testing.expect(startsWithHole(f));
 }
 
 fn packHole(a: std.mem.Allocator, dir: std.Io.Dir, sparse: bool) ![]u8 {

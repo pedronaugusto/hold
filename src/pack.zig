@@ -72,7 +72,9 @@ pub const Symlinks = enum {
 
 pub const Specials = enum {
     /// A device, a FIFO, a socket or anything else that is no file is
-    /// `error.Special`. None is ever opened.
+    /// `error.Special`. None is opened, but for one that takes a file's
+    /// place between the two being asked about: a FIFO's open then waits for
+    /// its writer, or for a cancel.
     refuse,
     skip,
 };
@@ -508,30 +510,17 @@ const Packer = struct {
         try w.end();
     }
 
-    /// The next `len` bytes, whatever follows them.
+    /// The next `len` bytes, whatever follows them: through the file
+    /// reader's buffer, as the writer's may have no room to be read into.
     fn copyRun(p: *Packer, r: *Io.File.Reader, w: *Io.Writer, len: u64) Error!void {
         var left = len;
+        var since: usize = 0;
         while (left != 0) {
-            try p.io.checkCancel();
-            const n = r.interface.stream(w, .limited64(@min(left, 1 << 20))) catch |err| switch (err) {
+            const held = r.interface.peekGreedy(1) catch |err| switch (err) {
                 error.EndOfStream => return p.fail(.size_mismatch, error.FileChanged),
                 error.ReadFailed => return r.err orelse error.Unexpected,
-                error.WriteFailed => return error.WriteFailed,
             };
-            left -= n;
-        }
-    }
-
-    /// Exactly `size` bytes, and the file's end after them.
-    fn copy(p: *Packer, r: *Io.File.Reader, w: *Io.Writer, size: u64) Error!void {
-        var left = size;
-        var since: usize = 0;
-        while (true) {
-            const bytes = r.interface.peekGreedy(1) catch |err| switch (err) {
-                error.EndOfStream => if (left == 0) return else return p.fail(.size_mismatch, error.FileChanged),
-                error.ReadFailed => return r.err orelse error.Unexpected,
-            };
-            if (bytes.len > left) return p.fail(.size_mismatch, error.FileChanged);
+            const bytes = held[0..@min(held.len, left)];
             try w.writeAll(bytes);
             r.interface.toss(bytes.len);
             left -= bytes.len;
@@ -541,6 +530,17 @@ const Packer = struct {
                 try p.io.checkCancel();
                 since = 0;
             }
+        }
+    }
+
+    /// Exactly `size` bytes, and the file's end after them.
+    fn copy(p: *Packer, r: *Io.File.Reader, w: *Io.Writer, size: u64) Error!void {
+        try p.copyRun(r, w, size);
+        if (r.interface.peekGreedy(1)) |_| {
+            return p.fail(.size_mismatch, error.FileChanged);
+        } else |err| switch (err) {
+            error.EndOfStream => {},
+            error.ReadFailed => return r.err orelse error.Unexpected,
         }
     }
 };
