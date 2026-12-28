@@ -150,7 +150,9 @@ hostile-input rules.
   `data` filter, a total bound, files through airlock: published by
   rename, or in place at `level = .none` (the fast mode, where a crash may
   leave part of a file under its name). Entries can be chosen and renamed,
-  and names already in the directory replaced, kept or refused.
+  and names already in the directory replaced, kept or refused. Owners (by
+  number) and a tar's extended attributes are left alone unless asked for, and
+  then no attribute that grants anything is set.
 - **Packing**: `hold.pack` writes a directory into any archive hold writes, its
   names sorted, links kept as links, special files refused. With one time for
   all and plain modes, the same contents make the same bytes.

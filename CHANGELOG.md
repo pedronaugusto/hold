@@ -8,6 +8,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Breaking
 
+- `Extract.FsError`, and so `Extract.Error`, has the errors of setting owners, permissions and attributes: those of
+  `std.Io.Dir.setFileOwner` and `std.Io.File.setPermissions`, `AttributesUnsupported` and `AttributeTooLarge`.
 - `Extract.Source` has a member `any`: a `switch` over it needs the arm.
 - `zip.Writer.BeginError` has `EntropyUnavailable` and `Canceled`, from an encrypted entry's salt: `zip.Writer.begin`,
   `zip.Writer.beginRaw` and `zip.Writer.add` return them.
@@ -20,6 +22,9 @@ follow [Semantic Versioning](https://semver.org/).
 - `extractChosen` extracts the entries a caller chooses, under the names it gives. A name given is checked as the
   archive's own are, and hard links follow the files they name. `name.strip` drops leading components.
 - `Extract.Options.existing` replaces, keeps or refuses names the destination already held.
+- `Extract.Options.owners` gives files the archive's user and group, by number, before their permissions are set.
+  `Extract.Options.attributes` sets a tar's extended attributes that are data (`user.` on Linux), and counts the others
+  in `Extract.Summary.attributes_skipped`. Both are off by default. `Walk.xattrs` gives an entry's.
 - `Walk`: an opened archive's entries one at a time, whatever its format, each one's contents opened only when asked
   for.
 

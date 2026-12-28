@@ -1,0 +1,76 @@
+//! The system calls std has no name for: one, setting an extended attribute
+//! on an open file. Everything else hold asks of a system goes through
+//! `std.Io` or airlock.
+const std = @import("std");
+const builtin = @import("builtin");
+const aegis = @import("aegis");
+const linux = std.os.linux;
+const is_linux = builtin.target.os.tag == .linux;
+const is_darwin = builtin.target.os.tag.isDarwin();
+
+/// Whether this system's files have extended attributes that hold sets.
+pub const has_attributes = is_linux or is_darwin;
+
+/// The longest name either system takes: Linux's 255 bytes.
+pub const attribute_name_max = 255;
+
+pub const SetAttributeError = error{
+    /// The filesystem has none, or none of this name.
+    AttributesUnsupported,
+    /// A value, or a name, longer than the filesystem keeps.
+    AttributeTooLarge,
+    AccessDenied,
+    PermissionDenied,
+    NoSpaceLeft,
+    DiskQuota,
+    ReadOnlyFileSystem,
+    InputOutput,
+} || std.Io.UnexpectedError;
+
+/// Sets the attribute `name` of the open file or directory `handle`, made or
+/// replaced. `name` has no NUL and is at most `attribute_name_max` long.
+pub fn setAttribute(handle: std.Io.File.Handle, name: []const u8, value: []const u8) SetAttributeError!void {
+    if (comptime !has_attributes) return error.AttributesUnsupported;
+    aegis.assert.invariant(name.len <= attribute_name_max and std.mem.findScalar(u8, name, 0) == null, "setAttribute: a name the call can take");
+    var buffer: [attribute_name_max + 1]u8 = undefined;
+    @memcpy(buffer[0..name.len], name);
+    buffer[name.len] = 0;
+    const named = buffer[0..name.len :0];
+    while (true) switch (call(handle, named, value)) {
+        .SUCCESS => return,
+        .INTR => {},
+        .OPNOTSUPP, .INVAL => return error.AttributesUnsupported,
+        .@"2BIG", .RANGE, .NAMETOOLONG => return error.AttributeTooLarge,
+        .ACCES => return error.AccessDenied,
+        .PERM => return error.PermissionDenied,
+        .NOSPC => return error.NoSpaceLeft,
+        .DQUOT => return error.DiskQuota,
+        .ROFS => return error.ReadOnlyFileSystem,
+        .IO => return error.InputOutput,
+        else => |e| return std.posix.unexpectedErrno(e),
+    };
+}
+
+fn call(handle: std.Io.File.Handle, name: [:0]const u8, value: []const u8) std.posix.E {
+    if (comptime is_linux) return linux.errno(linux.fsetxattr(handle, name.ptr, value.ptr, value.len, 0));
+    return std.c.errno(darwin.fsetxattr(handle, name.ptr, value.ptr, value.len, 0, 0));
+}
+
+const darwin = struct {
+    /// `<sys/xattr.h>`; the position is a resource fork's alone.
+    extern "c" fn fsetxattr(fd: c_int, name: [*:0]const u8, value: [*]const u8, size: usize, position: u32, options: c_int) c_int;
+    extern "c" fn fgetxattr(fd: c_int, name: [*:0]const u8, value: [*]u8, size: usize, position: u32, options: c_int) isize;
+};
+
+/// An attribute's value into `out`, for tests: what was set is asked of the
+/// system itself. Null where the file has none of the name.
+pub fn attribute(handle: std.Io.File.Handle, name: [:0]const u8, out: []u8) ?[]u8 {
+    comptime std.debug.assert(builtin.is_test);
+    if (comptime !has_attributes) return null;
+    if (comptime is_linux) {
+        const n = linux.fgetxattr(handle, name.ptr, out.ptr, out.len);
+        return if (linux.errno(n) == .SUCCESS) out[0..n] else null;
+    }
+    const n = darwin.fgetxattr(handle, name.ptr, out.ptr, out.len, 0, 0);
+    return if (n < 0) null else out[0..@intCast(n)]; // safe: not negative, and at most `out.len`
+}

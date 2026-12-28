@@ -220,6 +220,15 @@ pub fn link(w: *Walk, entry: Entry) Error![]const u8 {
     return w.link_buffer[0..n];
 }
 
+/// The extended attributes of the entry `next` gave, where the format keeps
+/// any: a tar's alone. They borrow from the archive until the next entry.
+pub fn xattrs(w: *const Walk) ?TarReader.Xattrs {
+    return switch (w.archive) {
+        .tar => |r| r.xattrs(),
+        .zip, .zip_stream, .sevenz => null,
+    };
+}
+
 /// What a contents reader of any format fails with.
 const Failure = TarReader.ContentsError || ZipStream.ContentsError || ZipArchive.Contents.Error || SevenzArchive.Error;
 

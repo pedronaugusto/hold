@@ -18,6 +18,7 @@ const Diagnostic = @import("Diagnostic.zig");
 const name_ = @import("name.zig");
 const time = @import("time.zig");
 const Walk = @import("Walk.zig");
+const platform = @import("platform.zig");
 
 /// The archive to extract, already opened.
 pub const Source = Walk.Source;
@@ -36,6 +37,8 @@ pub const Options = struct {
     mode: Mode = .data,
     /// Set each file's and directory's modification time to the archive's.
     times: bool = true,
+    owners: Owners = .leave,
+    attributes: Attributes = .leave,
     /// The most bytes the extraction writes, all entries together.
     total: ?Limits.Bytes = null,
     /// For encrypted zip entries; a 7z archive takes its password when it
@@ -104,6 +107,35 @@ pub const Mode = enum {
     exact_unsafe,
 };
 
+/// Whose the files are.
+pub const Owners = enum {
+    /// Those of the process that extracts, as the system gives any new file.
+    leave,
+    /// The user and group the archive has for each entry, by number; an
+    /// entry it has none for is left. The names a tar has beside them are not
+    /// looked up: they are another machine's, and may be someone else's here.
+    /// It takes a process that may give files away (root, on most systems):
+    /// for another it is `error.PermissionDenied`, not files that are partly
+    /// right. A file is given away before its permissions are set, so under
+    /// `Mode.exact_unsafe` a set-user-ID bit is only ever the archive's
+    /// user's. Windows has no such numbers, and this does nothing there.
+    ids,
+};
+
+/// What becomes of the extended attributes a tar has for its entries. No
+/// other format here has any.
+pub const Attributes = enum {
+    leave,
+    /// Those that are data to the system, on files and directories: on Linux
+    /// the `user.` names, and on macOS every name but Apple's own
+    /// (`com.apple.`) and Linux's other namespaces. What grants or marks
+    /// something is passed over and counted, whatever is asked:
+    /// capabilities, access lists, security labels, quarantine. A filesystem
+    /// that keeps none is `error.AttributesUnsupported`; on any other system
+    /// all are passed over.
+    user,
+};
+
 /// What an extraction did: the entries of each kind it extracted, one whose
 /// name a later entry took among them.
 pub const Summary = struct {
@@ -115,6 +147,8 @@ pub const Summary = struct {
     skipped: u64 = 0,
     /// Entries whose name was there and stays, under `Existing.keep`.
     kept: u64 = 0,
+    /// Extended attributes passed over, under `Attributes.user`.
+    attributes_skipped: u64 = 0,
     bytes: u64 = 0,
 };
 
@@ -136,7 +170,8 @@ pub const Error = error{
 
 /// The filesystem's errors, from the calls extraction makes.
 pub const FsError = airlock.CreateError || airlock.Batch.Error || airlock.SymLinkError || Io.Dir.OpenError || Io.Dir.CreateDirError ||
-    airlock.HardLinkError || Io.Dir.DeleteFileError || Io.Dir.SetTimestampsError || Io.Dir.SetFilePermissionsError || Io.File.WritePositionalError || Io.Writer.Error;
+    airlock.HardLinkError || Io.Dir.DeleteFileError || Io.Dir.SetTimestampsError || Io.Dir.SetFilePermissionsError || Io.File.WritePositionalError || Io.Writer.Error ||
+    Io.Dir.SetFileOwnerError || Io.File.SetOwnerError || Io.File.SetPermissionsError || platform.SetAttributeError;
 
 /// How many files and directories one airlock batch makes durable
 /// together. Each file's temp and parent stay open until its batch
@@ -209,6 +244,19 @@ fn run(io: Io, gpa: Allocator, dir: Io.Dir, source: Source, options: Options, ch
     return x.summary;
 }
 
+/// Whether files here have an owner and a group by number.
+const has_owners = @typeInfo(Io.File.Uid) == .int and builtin.target.os.tag != .windows;
+
+/// The user and group an entry is given; null is left as it is.
+const Ids = struct {
+    uid: ?Io.File.Uid = null,
+    gid: ?Io.File.Gid = null,
+
+    fn none(ids: Ids) bool {
+        return ids.uid == null and ids.gid == null;
+    }
+};
+
 /// The batch files and directories are made durable in: its slots, the
 /// pendings it holds, and for each slot the entry it came from.
 const Publish = struct {
@@ -279,6 +327,8 @@ const Extraction = struct {
     const Link = struct {
         path: []const u8,
         entry: u64,
+        /// A symbolic link's own.
+        ids: Ids = .{},
         to: union(enum) {
             /// A symbolic link's target.
             symbolic: []const u8,
@@ -293,6 +343,7 @@ const Extraction = struct {
         path: []const u8,
         mode: ?u32,
         mtime: ?Io.Timestamp,
+        ids: Ids,
         entry: u64,
 
         /// Deepest first, a directory's entries together, the last first.
@@ -392,7 +443,7 @@ const Extraction = struct {
                     // Before the target is kept until the links are made.
                     if (target.len > name_.max_len) return x.fail(.unsafe_link, error.UnsafeLink);
                     if (x.options.links == .contained) name_.checkLink(path, target) catch return x.fail(.unsafe_link, error.UnsafeLink);
-                    try x.late.append(x.gpa, .{ .path = try x.take(path, null), .entry = x.entry, .to = .{ .symbolic = try x.keep(target) } });
+                    try x.late.append(x.gpa, .{ .path = try x.take(path, null), .entry = x.entry, .ids = try x.idsOf(e), .to = .{ .symbolic = try x.keep(target) } });
                     x.summary.links += 1;
                 }
             },
@@ -412,12 +463,21 @@ const Extraction = struct {
     fn directory_(x: *Extraction, path: []const u8, e: Entry) Error!void {
         // Asked before it is made. One merged into keeps what it was given.
         const merged = if (x.names.get(path)) |name| name.kept else try x.standing(path) != null;
-        _ = try x.dirOf(path, true);
+        const dir = try x.dirOf(path, true);
         const kept = try x.take(path, null);
         const name = x.names.getPtr(kept).?;
         name.placed = x.entry;
         name.kept = merged;
-        if (!merged) try x.dirs.append(x.gpa, .{ .path = kept, .mode = e.mode, .mtime = e.mtime, .entry = x.entry });
+        if (!merged) {
+            try x.dirs.append(x.gpa, .{ .path = kept, .mode = e.mode, .mtime = e.mtime, .ids = try x.idsOf(e), .entry = x.entry });
+            if (x.options.attributes != .leave) {
+                // Opened to be read: Linux takes no attribute through a handle
+                // opened for its path alone.
+                const readable = try dir.openDir(x.io, ".", .{ .iterate = true });
+                defer readable.close(x.io);
+                try x.setAttributes(readable.handle);
+            }
+        }
         x.summary.directories += 1;
     }
 
@@ -497,7 +557,10 @@ const Extraction = struct {
         const kept = try x.take(path, null);
         const base = splitPath(kept).base;
         const pending = &p.pendings[p.pending_count];
-        var create: airlock.CreateOptions = .{ .mode = .{ .exact = permissions(x.fileMode(e.mode)) } };
+        const ids = try x.idsOf(e);
+        // The extracting process's own until it is given away: its
+        // permissions are for its owner to be.
+        var create: airlock.CreateOptions = .{ .mode = .{ .exact = permissions(if (ids.none()) x.fileMode(e.mode) else 0o600) } };
         if (x.options.place == .in_place) create.temp = .in_place;
         pending.* = airlock.create(x.io, parent, base, create) catch |err| switch (err) {
             // An earlier entry's file of the name, or the destination's own:
@@ -527,6 +590,11 @@ const Extraction = struct {
             if (x.options.total) |limit| if (Limits.over(limit, x.summary.bytes)) return x.fail(.entry_limit, error.LimitExceeded);
         }
         w.flush() catch return writeError(pending.cause());
+        if (x.options.attributes != .leave) try x.setAttributes(pending.file().handle);
+        if (!ids.none()) {
+            try pending.file().setOwner(x.io, ids.uid, ids.gid);
+            try pending.file().setPermissions(x.io, permissions(x.fileMode(e.mode)));
+        }
         if (x.options.times) if (e.mtime) |t| {
             try pending.file().setTimestamps(x.io, .{ .modify_timestamp = stamp(t), .access_timestamp = stamp(e.atime) });
         };
@@ -542,6 +610,45 @@ const Extraction = struct {
         name.file = id;
         name.placed = x.entry;
         x.summary.files += 1;
+    }
+
+    /// The owner and group `e` is given, where any are asked for.
+    fn idsOf(x: *Extraction, e: Entry) error{Invalid}!Ids {
+        if (comptime !has_owners) return .{};
+        if (x.options.owners == .leave) return .{};
+        return .{ .uid = try x.idOf(Io.File.Uid, e.uid), .gid = try x.idOf(Io.File.Gid, e.gid) };
+    }
+
+    fn idOf(x: *Extraction, comptime Id: type, given: ?u64) error{Invalid}!?Id {
+        const n = given orelse return null;
+        // The largest is what the system reads as "leave it as it is".
+        if (n >= std.math.maxInt(Id)) return x.fail(.header_field, error.Invalid);
+        return @intCast(n); // safe: below the largest
+    }
+
+    /// The entry's extended attributes on the file or directory `handle`,
+    /// those that are data alone.
+    fn setAttributes(x: *Extraction, handle: Io.File.Handle) Error!void {
+        var it = x.walk.xattrs() orelse return;
+        while (it.next()) |attribute| {
+            if (!isData(attribute.key)) {
+                x.summary.attributes_skipped += 1;
+                continue;
+            }
+            if (std.mem.findScalar(u8, attribute.key, 0) != null) return x.fail(.pax_record, error.Invalid);
+            if (attribute.key.len > platform.attribute_name_max) return x.fail(.filesystem, error.AttributeTooLarge);
+            platform.setAttribute(handle, attribute.key, attribute.value) catch |e| return x.fail(.filesystem, e);
+        }
+    }
+
+    /// Whether an attribute of this name only says something to who reads it,
+    /// and nothing to the system.
+    fn isData(attribute: []const u8) bool {
+        if (comptime !platform.has_attributes) return false;
+        const reserved: []const []const u8 = &.{ "com.apple.", "security.", "system.", "trusted." };
+        if (builtin.target.os.tag == .linux) return std.mem.startsWith(u8, attribute, "user.");
+        for (reserved) |lead| if (std.ascii.startsWithIgnoreCase(attribute, lead)) return false;
+        return true;
     }
 
     /// A free slot in the batch, committing it when full.
@@ -650,6 +757,7 @@ const Extraction = struct {
                 if (placed == null and try x.keptUnder(l.path)) return;
                 // Made durable with the batch, through its directory.
                 _ = try airlock.symLink(x.io, parent, target, split.base, .{ .sync = .{ .level = .none } });
+                if (!l.ids.none()) try parent.setFileOwner(x.io, split.base, l.ids.uid, l.ids.gid, .{ .follow_symlinks = false });
                 // A file this extraction wrote of the name is gone, the link
                 // in its place: a hard link to the name would link the link
                 // itself, whose target was checked only where it stands and
@@ -734,6 +842,7 @@ const Extraction = struct {
             // that closes nothing.
             const dir = if (x.options.level != .none) try x.dirOf(d.path, true) else null;
             const parent = try x.dirOf(split.dir, true);
+            if (!d.ids.none()) try parent.setFileOwner(x.io, split.base, d.ids.uid, d.ids.gid, .{ .follow_symlinks = false });
             if (builtin.target.os.tag != .windows) try parent.setFilePermissions(x.io, split.base, permissions(x.dirMode(d.mode)), .{ .follow_symlinks = false });
             if (x.options.times) if (d.mtime) |t| {
                 try airlock.setTimes(x.io, parent, split.base, .{ .modify_timestamp = stamp(t) });
