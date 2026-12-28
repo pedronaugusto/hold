@@ -996,6 +996,58 @@ test "a link does not take a name that is kept" {
     }
 }
 
+/// Every entry, and files of the destination's own that come as the last is
+/// asked about: after the links were read, before they are made.
+const Intruder = struct {
+    dir: std.Io.Dir,
+
+    pub fn choose(c: Intruder, entry: hold.Entry, _: *[hold.name.max_len]u8) ?[]const u8 {
+        if (std.mem.eql(u8, entry.name, "last")) for ([_][]const u8{ "s", "h" }) |path| {
+            c.dir.writeFile(std.testing.io, .{ .sub_path = path, .data = "theirs" }) catch @panic("the test's directory is writable");
+        };
+        return entry.name;
+    }
+};
+
+test "a file that comes under a link's name before the link is made is kept or refused, and replaced only where asked" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "f" }, .contents = "new" },
+        .{ .entry = .{ .name = "s", .kind = .symlink, .link = "f" } },
+        .{ .entry = .{ .name = "h", .kind = .hardlink, .link = "f" } },
+        .{ .entry = .{ .name = "last" }, .contents = "x" },
+    });
+    defer gpa.free(archive);
+    for ([_]hold.Extract.Existing{ .keep, .refuse, .replace }) |existing| {
+        var tmp = std.testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        if (!try linksAllowed(tmp.dir)) return error.SkipZigTest;
+        var in: std.Io.Reader = .fixed(archive);
+        var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{});
+        defer tr.deinit();
+        const summary = hold.extractChosen(io, gpa, tmp.dir, .{ .tar = &tr }, .{ .existing = existing }, Intruder{ .dir = tmp.dir });
+        switch (existing) {
+            .keep => {
+                try std.testing.expectEqual(@as(u64, 2), (try summary).kept);
+                try std.testing.expectEqual(@as(u64, 0), (try summary).links);
+            },
+            .refuse => try std.testing.expectError(error.PathAlreadyExists, summary),
+            .replace => try std.testing.expectEqual(@as(u64, 2), (try summary).links),
+        }
+        var buf: [8]u8 = undefined;
+        for ([_][]const u8{ "s", "h" }) |path|
+            try std.testing.expectEqualStrings(if (existing == .replace) "new" else "theirs", try readFile(tmp.dir, path, &buf));
+        // No name but theirs and the archive's: a link not made is taken away.
+        var it = tmp.dir.iterate();
+        while (try it.next(io)) |entry| {
+            for ([_][]const u8{ "f", "s", "h", "last" }) |name| {
+                if (std.mem.eql(u8, entry.name, name)) break;
+            } else return error.UnexpectedName;
+        }
+    }
+}
+
 test "memory running out anywhere in a chosen extraction is told, and nothing leaks" {
     const gpa = std.testing.allocator;
     const archive = try tarOf(gpa, &.{

@@ -9,8 +9,8 @@ follow [Semantic Versioning](https://semver.org/).
 ### Breaking
 
 - `Extract.FsError`, and so `Extract.Error`, has the errors of setting owners, permissions and attributes: those of
-  `std.Io.Dir.setFileOwner` and `std.Io.File.setPermissions`, `AttributesUnsupported` and `AttributeTooLarge`; and those of
-  `std.Io.File.setLength` and seeking, for sparse files.
+  `std.Io.Dir.setFileOwner` and `std.Io.File.setPermissions`, `AttributesUnsupported` and `AttributeTooLarge`; those of
+  `std.Io.File.setLength` and seeking, for sparse files; and those of `std.Io.Dir.renamePreserve`, for links.
 - `Extract.Source` has the members `any`, `ar` and `cpio`: a `switch` over it needs their arms.
 - `tar.Writer`: its private fields `interface`, `left` and `failure` are in one field, `body`.
 - `zip.Writer.BeginError` has `EntropyUnavailable` and `Canceled`, from an encrypted entry's salt: `zip.Writer.begin`,

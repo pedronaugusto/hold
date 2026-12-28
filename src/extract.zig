@@ -66,12 +66,13 @@ pub const Place = enum {
 pub const Links = enum {
     /// A symbolic link is made only when its target stays inside the
     /// destination however it is followed (`name.checkLink`); a hard link
-    /// only to a file this extraction wrote.
+    /// only to a file this extraction wrote, or one it kept under an entry's
+    /// name (`Existing.keep`).
     contained,
     /// No links at all: a link entry is refused.
     refuse,
     /// Symbolic links as the archive says, wherever they point. Hard links
-    /// are still held to files this extraction wrote.
+    /// are still held to the same files.
     any_unsafe,
 };
 
@@ -158,7 +159,7 @@ pub const Error = error{
     UnsafeName,
     /// A symbolic link that could lead out, or whose target is longer than
     /// any path (`name.max_len`), or a hard link to anything but a file
-    /// this extraction wrote; any link under `.refuse`.
+    /// this extraction wrote or kept; any link under `.refuse`.
     UnsafeLink,
     /// A parent of the entry is a symbolic link or not a directory.
     ThroughLink,
@@ -172,7 +173,7 @@ pub const Error = error{
 /// The filesystem's errors, from the calls extraction makes.
 pub const FsError = airlock.CreateError || airlock.Batch.Error || airlock.SymLinkError || Io.Dir.OpenError || Io.Dir.CreateDirError ||
     airlock.HardLinkError || Io.Dir.DeleteFileError || Io.Dir.SetTimestampsError || Io.Dir.SetFilePermissionsError || Io.File.WritePositionalError || Io.Writer.Error ||
-    Io.Dir.SetFileOwnerError || Io.File.SetOwnerError || Io.File.SetPermissionsError || Io.File.SetLengthError || Io.File.SeekError || platform.SetAttributeError;
+    airlock.RenamePreserveUnsyncedError || Io.Dir.SetFileOwnerError || Io.File.SetOwnerError || Io.File.SetPermissionsError || Io.File.SetLengthError || Io.File.SeekError || platform.SetAttributeError;
 
 /// How many files and directories one airlock batch makes durable
 /// together. Each file's temp and parent stay open until its batch
@@ -805,10 +806,10 @@ const Extraction = struct {
             .symbolic => |target| if (!replaced) {
                 const split = splitPath(l.path);
                 const parent = try x.dirOf(split.dir, true);
-                if (placed == null and try x.keptUnder(l.path)) return;
                 // Made durable with the batch, through its directory.
-                _ = try airlock.symLink(x.io, parent, target, split.base, .{ .sync = .{ .level = .none } });
-                if (!l.ids.none()) try parent.setFileOwner(x.io, split.base, l.ids.uid, l.ids.gid, .{ .follow_symlinks = false });
+                if (x.replaces(placed)) {
+                    try x.symLink(parent, target, split.base, l.ids);
+                } else if (!try x.symLinkNew(parent, target, split.base, l.ids)) return x.leave(l.path);
                 // A file this extraction wrote of the name is gone, the link
                 // in its place: a hard link to the name would link the link
                 // itself, whose target was checked only where it stands and
@@ -833,13 +834,49 @@ const Extraction = struct {
         }
     }
 
-    /// Whether something that is not the archive's stays under the link name
-    /// `path`: asked again as the link is made, since it was read long
-    /// before, and what makes it replaces what it finds.
-    fn keptUnder(x: *Extraction, path: []const u8) Error!bool {
-        try x.keepStanding(path, try x.standing(path) orelse return false);
+    /// Whether a link takes its name from whatever holds it: from what the
+    /// archive put there, and from the destination's own where asked.
+    fn replaces(x: *const Extraction, placed: ?u64) bool {
+        return placed != null or x.options.existing == .replace;
+    }
+
+    /// What has taken the link name `path` since its entry was read stays
+    /// there, or the entry is refused.
+    fn leave(x: *Extraction, path: []const u8) Error!void {
+        try x.keepStanding(path, try x.standing(path) orelse .{ .file = null });
         x.summary.links -= 1;
+    }
+
+    /// Makes the symbolic link `base` of `parent` over whatever is there.
+    fn symLink(x: *Extraction, parent: Io.Dir, target: []const u8, base: []const u8, ids: Ids) Error!void {
+        _ = try airlock.symLink(x.io, parent, target, base, .{ .sync = .{ .level = .none } });
+        if (!ids.none()) try parent.setFileOwner(x.io, base, ids.uid, ids.gid, .{ .follow_symlinks = false });
+    }
+
+    /// Makes the symbolic link `base` of `parent`, and is false where
+    /// something has that name. The link is made under a name of its own and
+    /// renamed by a call that replaces nothing: whatever takes the name in
+    /// between, another process's included, is left as it is.
+    fn symLinkNew(x: *Extraction, parent: Io.Dir, target: []const u8, base: []const u8, ids: Ids) Error!bool {
+        var random: [16]u8 = undefined;
+        x.io.random(&random);
+        const own = ".hold-".* ++ std.fmt.bytesToHex(random, .lower);
+        x.symLink(parent, target, &own, ids) catch |err| {
+            x.unlink(parent, &own);
+            return err;
+        };
+        const wait = (airlock.RenameOptions{}).busy_deadline;
+        airlock.renamePreserveUnsynced(x.io, parent, &own, parent, base, wait) catch |err| {
+            x.unlink(parent, &own);
+            return if (err == error.PathAlreadyExists) false else err;
+        };
         return true;
+    }
+
+    /// Takes away a link made under a name of its own.
+    fn unlink(x: *Extraction, parent: Io.Dir, own: []const u8) void {
+        // glint-ignore: Z026 -- why the link could not take its name is what the caller is told, and a link left behind under its own name is in no entry's way
+        if (airlock.remove(x.io, parent, own, .{ .sync = .{ .level = .none } })) |_| {} else |_| {}
     }
 
     /// Makes the hard link `l` to the file `id` under the name `target`.
@@ -859,12 +896,16 @@ const Extraction = struct {
         // The file is under the new name already, which may be the old
         // one: removing it could remove the file.
         if (!try x.holds(to_dir, to.base, id)) {
-            if (x.names.get(l.path).?.placed == null and try x.keptUnder(l.path)) return;
-            to_dir.deleteFile(x.io, to.base) catch |err| switch (err) {
+            const replace = x.replaces(x.names.get(l.path).?.placed);
+            if (replace) to_dir.deleteFile(x.io, to.base) catch |err| switch (err) {
                 error.FileNotFound => {},
                 else => |other| return other,
             };
-            try airlock.hardLink(x.io, from_dir, from.base, to_dir, to.base);
+            // It never replaces, so what it finds is not lost.
+            airlock.hardLink(x.io, from_dir, from.base, to_dir, to.base) catch |err| {
+                if (err == error.PathAlreadyExists and !replace) return x.leave(l.path);
+                return err;
+            };
             try x.touch(to_dir, l.entry);
         }
         x.names.getPtr(l.path).?.placed = l.entry;

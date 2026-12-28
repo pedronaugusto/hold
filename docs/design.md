@@ -51,7 +51,8 @@ passes it over, a name extracts it there. There is one road: the name returned p
 the link is made at, and a hard link follows its file to the new name, or is refused where
 the file was passed over. `Options.existing` says what an entry does to a name that was
 there before the extraction: replaces it, leaves it, or is refused. What was there is asked before
-the contents are opened, and asked again by the publish itself, which does not replace.
+the contents are opened, and the publish itself does not replace: a file and a symbolic link are
+renamed to their names, and a hard link made, by calls that fail where the name is taken.
 
 **Packing.** `pack` walks a directory into any writer, its names sorted, so the same tree
 gives the same archive. It takes the same `choose`. Links are stored as links and never
@@ -118,7 +119,7 @@ The rules hold by default; turning one off takes an option whose name says it is
    target stays inside the destination however it is followed (`name.checkLink`: `..` only as
    a prefix of the target, read from the link's directory); `.refuse` makes none, and
    `.any_unsafe` makes them as the archive says. A hard link must name a file this extraction
-   wrote, and that file must still be under the name when the link is made: its identity
+   wrote, or kept under an entry's name (`existing = .keep`), and that file must still be under the name when the link is made: its identity
    (airlock's `FileId`, read from the file as it is written) is compared with what the name
    holds, read without following a link. Otherwise a symbolic link made over the file would
    be hard-linked itself, its target checked only where the archive put it, and from a
