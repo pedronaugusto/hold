@@ -26,7 +26,7 @@ follow [Semantic Versioning](https://semver.org/).
   bytes, and a tar inside gzip, bzip2, xz, zstd or lz4 is decoded on the way, to no more than `Options.decoded` bytes.
   `Walk` and `extract` take it as they take any other archive.
 
-- `pack` writes a directory's tree into a tar or a zip: names sorted, links as links, special files refused or passed
+- `pack` writes a directory's tree into an archive: names sorted, links as links, special files refused or passed
   over, one time and plain modes where the same contents must make the same bytes. `packChosen` asks the caller for each
   file as `extractChosen` does.
 
@@ -36,6 +36,9 @@ follow [Semantic Versioning](https://semver.org/).
 
 - `zip.Writer` writes the methods `.lzma` and `.xz`, an entry's dictionary no greater than its contents where their
   length is known.
+
+- `sevenz.Writer` writes 7z archives into a file or memory: files in solid folders of up to `Options.solid` bytes, by
+  LZMA2, LZMA, zstd, DEFLATE or stored, and a compressed header. `pack` writes into one as into the others.
 
 ### Changed
 

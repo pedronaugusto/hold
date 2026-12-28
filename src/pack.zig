@@ -12,12 +12,14 @@ const Diagnostic = @import("Diagnostic.zig");
 const name_ = @import("name.zig");
 const TarWriter = @import("tar/Writer.zig");
 const ZipWriter = @import("zip/Writer.zig");
+const SevenzWriter = @import("sevenz/Writer.zig");
 
 /// The archive written into. It stays open: other entries may go before
 /// and after the tree, and the caller finishes it.
 pub const Sink = union(enum) {
     tar: *TarWriter,
     zip: *ZipWriter,
+    sevenz: *SevenzWriter,
 };
 
 pub const Options = struct {
@@ -27,8 +29,8 @@ pub const Options = struct {
     symlinks: Symlinks = .store,
     specials: Specials = .refuse,
     mode: Mode = .exact,
-    /// Write each file's owner and group, by number. Off, the archive says
-    /// nothing of whose files these were.
+    /// tar only: write each file's owner and group, by number. Off, the
+    /// archive says nothing of whose files these were.
     owners: bool = false,
     times: Times = .file,
     /// zip only: how files are compressed, and warp's level for it. Stored
@@ -99,7 +101,7 @@ pub const Error = error{
     FileChanged,
     OutOfMemory,
 } || Io.Dir.OpenError || Io.Dir.Iterator.Error || Io.Dir.StatFileError || Io.Dir.ReadLinkError || Io.File.OpenError || Io.File.Reader.Error || airlock.StatError ||
-    TarWriter.BeginError || TarWriter.EndError || ZipWriter.BeginError || ZipWriter.EndError;
+    TarWriter.BeginError || TarWriter.EndError || ZipWriter.BeginError || ZipWriter.EndError || SevenzWriter.BeginError || SevenzWriter.EndError;
 
 /// Writes everything under `dir`, opened to be iterated, into `sink`. The
 /// directory itself makes no entry. In a tar, a file met under a second name
@@ -381,6 +383,15 @@ const Packer = struct {
                 }
                 const out = try w.begin(.{ .entry = e, .size = e.size, .level = p.options.level, .method = p.options.method, .encryption = encryption });
                 try p.copy(r, out, e.size);
+                try w.end();
+            },
+            .sevenz => |w| {
+                const out = try w.begin(.{ .entry = e, .size = if (e.kind == .symlink) e.link.len else e.size });
+                (if (contents) |r| p.copy(r, out, e.size) else out.writeAll(e.link)) catch |err| switch (err) {
+                    // The writer's own, a folder's memory among them.
+                    error.WriteFailed => return w.failure orelse error.WriteFailed,
+                    else => |known| return known,
+                };
                 try w.end();
             },
         }

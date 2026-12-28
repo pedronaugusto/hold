@@ -1,4 +1,4 @@
-//! Archive formats, both ways: tar and zip read and written, 7z read.
+//! Archive formats, both ways: tar, zip and 7z read and written.
 //! Codecs come from warp, extraction's files from airlock.
 
 /// One entry of an archive, as every format describes one.
@@ -11,7 +11,7 @@ pub const Diagnostic = @import("Diagnostic.zig");
 pub const tar = @import("tar.zig");
 /// zip archives.
 pub const zip = @import("zip.zig");
-/// 7z archives, read.
+/// 7z archives.
 pub const sevenz = @import("sevenz.zig");
 /// The names extraction writes, and the links it makes.
 pub const name = @import("name.zig");

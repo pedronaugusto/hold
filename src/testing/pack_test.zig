@@ -8,7 +8,7 @@ const hold = @import("../hold.zig");
 const gpa = std.testing.allocator;
 const io = std.testing.io;
 
-const Format = enum { tar, zip };
+const Format = enum { tar, zip, sevenz };
 
 fn packTree(a: std.mem.Allocator, dir: std.Io.Dir, format: Format, options: hold.Pack.Options, chooser: anytype, summary: *hold.Pack.Summary) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(a);
@@ -24,6 +24,12 @@ fn packTree(a: std.mem.Allocator, dir: std.Io.Dir, format: Format, options: hold
             defer w.deinit();
             summary.* = try hold.packChosen(io, a, dir, .{ .zip = &w }, options, chooser);
             try w.finish("");
+        },
+        .sevenz => {
+            var w: hold.sevenz.Writer = .init(a, .{ .memory = &out }, .{ .method = .deflate });
+            defer w.deinit();
+            summary.* = try hold.packChosen(io, a, dir, .{ .sevenz = &w }, options, chooser);
+            try w.finish();
         },
     }
     return out.toOwnedSlice();

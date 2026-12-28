@@ -38,6 +38,13 @@ pub fn fromFiletime(ticks: u64) Io.Timestamp {
     return windows_epoch.saturatingAdd(Span.fromRaw(ticks).saturatingMul(100)).toTimestamp();
 }
 
+/// `t` as a Windows FILETIME, its last tick or the nearest a FILETIME that
+/// is set can hold.
+pub fn toFiletime(t: Io.Timestamp) u64 {
+    const since = windows_epoch.saturatingDurationTo(Nanoseconds.fromTimestamp(withinFiletime(t), .exact));
+    return @intCast(since.ratioFloor(.fromRaw(100)) catch aegis.assert.never("a tick is 100 ns")); // safe: from one tick to an i64's most
+}
+
 /// `t`, or the nearest time a FILETIME that is set can hold: from its first
 /// tick, since zero says to leave a file's time as it is, to the last an
 /// i64 counts, in the year 30828.
@@ -76,6 +83,13 @@ test "FILETIME's zero is 1601, its tick 100 ns" {
     try std.testing.expectEqual(@as(i96, -11_644_473_600), wholeSeconds(fromFiletime(0)));
     try std.testing.expectEqual(@as(i96, 0), wholeSeconds(fromFiletime(116_444_736_000_000_000)));
     try std.testing.expect(!isWhole(fromFiletime(116_444_736_000_000_001)));
+}
+
+test "a FILETIME is the time it was made from, to its tick" {
+    for ([_]u64{ 1, 116_444_736_000_000_001, std.math.maxInt(i64) }) |ticks| try std.testing.expectEqual(ticks, toFiletime(fromFiletime(ticks)));
+    try std.testing.expectEqual(@as(u64, 116_444_736_000_000_000), toFiletime(.fromNanoseconds(99)));
+    try std.testing.expectEqual(@as(u64, 116_444_735_999_999_999), toFiletime(.fromNanoseconds(-1)));
+    try std.testing.expectEqual(@as(u64, 1), toFiletime(fromSeconds(std.math.minInt(i64))));
 }
 
 test "a time out of FILETIME's range is its nearest" {

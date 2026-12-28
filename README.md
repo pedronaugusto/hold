@@ -1,9 +1,9 @@
 # hold
 
 hold reads and writes archives in Zig: tar (v7, ustar, pax and GNU, sparse
-files included) both ways, zip both ways, and 7z for reading. It streams one
-entry at a time over `std.Io.Reader` and `std.Io.Writer`, so neither a whole
-archive nor a whole entry has to fit in memory. Compression comes from
+files included), zip and 7z. It streams one entry at a time over
+`std.Io.Reader` and `std.Io.Writer`, so neither a whole archive nor a whole
+entry has to fit in memory. Compression comes from
 [warp](https://github.com/pedronaugusto/warp), and extraction writes files
 through [airlock](https://github.com/pedronaugusto/airlock), with the
 hostile-input rules on by default.
@@ -74,8 +74,8 @@ const summary = try hold.extractChosen(io, gpa, dir, .{ .any = &archive }, .{ .e
 ```
 <!-- END GENERATED -->
 
-`hold.pack` is the other way: a directory, opened to be iterated, into a tar or
-zip. `hold.packChosen` asks for each file as `extractChosen` does.
+`hold.pack` is the other way: a directory, opened to be iterated, into a tar, a
+zip or a 7z. `hold.packChosen` asks for each file as `extractChosen` does.
 
 <!-- BEGIN GENERATED zig build docs -- pack -->
 ```zig
@@ -118,7 +118,10 @@ hostile-input rules.
   with a password. Coders: copy, LZMA, LZMA2, DEFLATE, Deflate64, bzip2,
   zstd, Delta and the BCJ filters (x86, PowerPC, IA-64, ARM, ARM Thumb,
   SPARC, ARM64, RISC-V) and BCJ2, its four streams read side by side.
-  PPMd and self-extracting archives are refused.
+  PPMd and self-extracting archives are refused. Written: solid folders of
+  LZMA2, LZMA, zstd, DEFLATE or stored files, the header compressed, into a
+  file or memory, since a 7z's start is written last. Nothing is encrypted
+  or filtered there.
 - **Opening by content**: `hold.Any` tells the format from the first bytes, and
   reads a tar inside gzip, bzip2, xz, zstd or lz4. One wrapper is undone, not
   two, and a zip or 7z inside one is refused.
