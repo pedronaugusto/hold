@@ -88,6 +88,21 @@ try zw.finish("");
 ```
 <!-- END GENERATED -->
 
+`hold.zip.Append` adds entries to a zip on disk. The new archive is written
+beside the old one and takes its name when it is whole:
+
+<!-- BEGIN GENERATED zig build docs -- append -->
+```zig
+const hold = @import("hold");
+
+var append: hold.zip.Append = undefined;
+try append.open(io, gpa, dir, "notes.zip", .{});
+defer append.deinit();
+try append.writer.add(.{ .entry = .{ .name = "today.txt" } }, "a line\n");
+try append.finish(null);
+```
+<!-- END GENERATED -->
+
 `hold.Walk` gives an opened archive's entries one at a time, whatever its
 format, and opens an entry's contents only when asked.
 

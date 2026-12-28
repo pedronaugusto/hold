@@ -1,6 +1,6 @@
 //! zip: read through the central directory (`Archive`) or forward
-//! (`Stream`), written by `Writer`; ZIP64, data descriptors, Info-ZIP's
-//! fields, WinZip AES; methods through warp.
+//! (`Stream`), written by `Writer` and added to by `Append`; ZIP64, data
+//! descriptors, Info-ZIP's fields, WinZip AES; methods through warp.
 
 /// Reads an archive through its central directory.
 pub const Archive = @import("zip/Archive.zig");
@@ -8,6 +8,8 @@ pub const Archive = @import("zip/Archive.zig");
 pub const Stream = @import("zip/Stream.zig");
 /// Writes an archive.
 pub const Writer = @import("zip/Writer.zig");
+/// Adds entries to an archive on disk.
+pub const Append = @import("zip/Append.zig");
 /// An entry as zip describes it.
 pub const Record = @import("zip/Record.zig");
 /// A compression method by zip's numbering.

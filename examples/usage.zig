@@ -27,6 +27,17 @@ pub fn main(init: std.process.Init) !void {
     // Compiled with the rest and not run: it writes files.
     _ = &extractProject;
     _ = &packProject;
+    _ = &appendNotes;
+}
+
+fn appendNotes(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir) !void {
+    // --- README:append ---
+    var append: hold.zip.Append = undefined;
+    try append.open(io, gpa, dir, "notes.zip", .{});
+    defer append.deinit();
+    try append.writer.add(.{ .entry = .{ .name = "today.txt" } }, "a line\n");
+    try append.finish(null);
+    // --- README:append ---
 }
 
 fn packProject(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir, output: *std.Io.Writer) !void {

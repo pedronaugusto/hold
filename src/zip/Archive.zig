@@ -114,6 +114,12 @@ pub fn len(a: *const Archive) u64 {
     return a.count;
 }
 
+/// Where the central directory starts in the archive's bytes: after every
+/// entry.
+pub fn directoryStart(a: *const Archive) u64 {
+    return a.bounds[a.bounds.len - 1];
+}
+
 /// The sum of the entries' declared sizes: what extracting them all
 /// writes, known before anything is written.
 pub fn declared(a: *const Archive) u64 {
