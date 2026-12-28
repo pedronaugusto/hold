@@ -15,6 +15,7 @@ const TarWriter = @import("tar/Writer.zig");
 const ZipWriter = @import("zip/Writer.zig");
 const ZipParallel = @import("zip/Parallel.zig");
 const SevenzWriter = @import("sevenz/Writer.zig");
+const CpioWriter = @import("cpio/Writer.zig");
 
 /// The archive written into. It stays open: other entries may go before
 /// and after the tree, and the caller finishes it.
@@ -26,6 +27,7 @@ pub const Sink = union(enum) {
     /// All are written when the packing is done.
     zip_parallel: *ZipParallel,
     sevenz: *SevenzWriter,
+    cpio: *CpioWriter,
 };
 
 pub const Options = struct {
@@ -35,8 +37,9 @@ pub const Options = struct {
     symlinks: Symlinks = .store,
     specials: Specials = .refuse,
     mode: Mode = .exact,
-    /// tar only: write each file's owner and group, by number. Off, the
-    /// archive says nothing of whose files these were.
+    /// tar and cpio only: write each file's owner and group, by number. Off, a tar
+    /// says nothing of whose files these were, and a cpio that they are the
+    /// superuser's.
     owners: bool = false,
     /// A tar in the pax format only: a file with holes is written as its data
     /// and where that is, and extracts with its holes. Off, and in every other
@@ -112,11 +115,11 @@ pub const Error = error{
     FileChanged,
     OutOfMemory,
 } || Io.Dir.OpenError || Io.Dir.Iterator.Error || Io.Dir.StatFileError || Io.Dir.ReadLinkError || Io.File.OpenError || Io.File.Reader.Error || Io.File.SeekError || airlock.StatError ||
-    TarWriter.BeginError || TarWriter.EndError || ZipWriter.BeginError || ZipWriter.EndError || SevenzWriter.BeginError || SevenzWriter.EndError;
+    TarWriter.BeginError || TarWriter.EndError || ZipWriter.BeginError || ZipWriter.EndError || SevenzWriter.BeginError || SevenzWriter.EndError || CpioWriter.BeginError || CpioWriter.EndError;
 
 /// Writes everything under `dir`, opened to be iterated, into `sink`. The
-/// directory itself makes no entry. In a tar, a file met under a second name
-/// is a hard link to the first; the other formats hold it twice.
+/// directory itself makes no entry. In a tar or a cpio, a file met under a
+/// second name is a hard link to the first; the other formats hold it twice.
 pub fn pack(io: Io, gpa: Allocator, dir: Io.Dir, sink: Sink, options: Options) Error!Summary {
     return packChosen(io, gpa, dir, sink, options, Every{});
 }
@@ -156,7 +159,7 @@ pub fn packChosen(io: Io, gpa: Allocator, dir: Io.Dir, sink: Sink, options: Opti
     }
     switch (sink) {
         .zip_parallel => |q| try q.drain(),
-        .tar, .zip, .sevenz => {},
+        .tar, .zip, .sevenz, .cpio => {},
     }
     return p.summary;
 }
@@ -190,6 +193,9 @@ const Frame = struct {
 
 const Found = struct { entry: Entry, stat: Io.File.Stat };
 
+/// A file as it went in: its name, and its number in a cpio.
+const Written = struct { name: []const u8, inode: u32 };
+
 const Packer = struct {
     io: Io,
     gpa: Allocator,
@@ -198,8 +204,12 @@ const Packer = struct {
     buffers: *Buffers,
     stack: std.ArrayList(Frame) = .empty,
     path: std.ArrayList(u8) = .empty,
-    /// The files with more than one name, by the name each went in under.
-    written: std.AutoHashMapUnmanaged(airlock.FileId, []const u8) = .empty,
+    /// The files with more than one name that went in.
+    written: std.AutoHashMapUnmanaged(airlock.FileId, Written) = .empty,
+    /// cpio: how many names the file at hand has, and its number in the
+    /// archive where it went in under another.
+    links: u32 = 1,
+    inode: ?u32 = null,
     names: std.heap.ArenaAllocator,
     /// The data of the sparse file at hand.
     runs: std.ArrayList(TarWriter.Segment) = .empty,
@@ -346,19 +356,29 @@ const Packer = struct {
         return buffer[0 .. checked.len + 1];
     }
 
-    /// In a tar, whether the file went in under another name already: then
-    /// `e` is a hard link to that. A file with one name costs no lookup.
+    /// In a tar or a cpio, whether the file went in under another name
+    /// already: then `e` is a hard link to that. A file with one name costs no
+    /// lookup.
     fn linked(p: *Packer, dir: Io.Dir, base: []const u8, stat: Io.File.Stat, e: *Entry) Error!bool {
-        if (p.sink != .tar or stat.nlink < 2) return false;
+        p.links = 1;
+        p.inode = null;
+        const inode: u32 = switch (p.sink) {
+            .tar => 0,
+            .cpio => |w| w.next_inode,
+            .zip, .zip_parallel, .sevenz => return false,
+        };
+        if (stat.nlink < 2) return false;
+        p.links = std.math.lossyCast(u32, stat.nlink);
         const id = try airlock.FileId.ofPath(p.io, dir, base, .{ .follow_symlinks = false });
         const slot = try p.written.getOrPut(p.gpa, id);
         if (!slot.found_existing) {
             errdefer p.written.removeByPtr(slot.key_ptr);
-            slot.value_ptr.* = try p.names.allocator().dupe(u8, e.name);
+            slot.value_ptr.* = .{ .name = try p.names.allocator().dupe(u8, e.name), .inode = inode };
             return false;
         }
         e.kind = .hardlink;
-        e.link = slot.value_ptr.*;
+        e.link = slot.value_ptr.name;
+        p.inode = slot.value_ptr.inode;
         e.size = 0;
         return true;
     }
@@ -410,6 +430,17 @@ const Packer = struct {
                     error.WriteFailed => return w.failure orelse error.WriteFailed,
                     else => |known| return known,
                 };
+                try w.end();
+            },
+            .cpio => |w| {
+                var h: CpioWriter.Header = .{ .entry = e };
+                if (e.kind == .file or e.kind == .hardlink) {
+                    h.entry.kind = .file;
+                    h.links = p.links;
+                    h.inode = p.inode;
+                }
+                try w.begin(h);
+                if (contents) |r| try p.copy(r, w.contents(), e.size);
                 try w.end();
             },
         }

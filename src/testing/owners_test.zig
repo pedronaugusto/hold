@@ -20,7 +20,7 @@ fn extract(dir: std.Io.Dir, items: []const Item, options: hold.Extract.Options) 
     for (items) |item| {
         var keys: [4][64]u8 = undefined;
         var h: hold.tar.Writer.Header = .{ .entry = item.entry };
-        var records: [4]@typeInfo(@TypeOf(h.records)).pointer.child = undefined;
+        var records: [4]hold.tar.Record = undefined;
         for (item.attributes, 0..) |a, i| records[i] = .{ .key = try std.mem.print(&keys[i], "SCHILY.xattr.{s}", .{a[0]}), .value = a[1] };
         h.records = records[0..item.attributes.len];
         try tw.add(h, item.contents);

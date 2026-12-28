@@ -8,7 +8,7 @@ const hold = @import("../hold.zig");
 const gpa = std.testing.allocator;
 const io = std.testing.io;
 
-const Format = enum { tar, zip, zip_parallel, sevenz };
+const Format = enum { tar, zip, zip_parallel, sevenz, cpio };
 
 fn packTree(a: std.mem.Allocator, dir: std.Io.Dir, format: Format, options: hold.Pack.Options, chooser: anytype, summary: *hold.Pack.Summary) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(a);
@@ -42,6 +42,11 @@ fn packTree(a: std.mem.Allocator, dir: std.Io.Dir, format: Format, options: hold
             summary.* = try hold.packChosen(io, a, dir, .{ .sevenz = &w }, options, chooser);
             try w.finish();
         },
+        .cpio => {
+            var w: hold.cpio.Writer = .init(&out.writer, &.{}, .{});
+            summary.* = try hold.packChosen(io, a, dir, .{ .cpio = &w }, options, chooser);
+            try w.finish();
+        },
     }
     return out.toOwnedSlice();
 }
@@ -52,7 +57,8 @@ const All = struct {
     }
 };
 
-/// The names an archive holds, one a line.
+/// The names an archive holds, one a line, a directory's ending in a `/`: a
+/// cpio's has none.
 fn list(bytes: []const u8) ![]u8 {
     var any: hold.Any = undefined;
     try any.open(io, gpa, .{ .memory = bytes }, .{});
@@ -61,7 +67,10 @@ fn list(bytes: []const u8) ![]u8 {
     defer walk.deinit();
     var names: std.Io.Writer.Allocating = .init(gpa);
     errdefer names.deinit();
-    while (try walk.next()) |item| try names.writer.print("{s}\n", .{item.entry.name});
+    while (try walk.next()) |item| {
+        const directory = item.entry.kind == .directory;
+        try names.writer.print("{s}{s}\n", .{ std.mem.trimEnd(u8, item.entry.name, "/"), if (directory) "/" else "" });
+    }
     return names.toOwnedSlice();
 }
 
@@ -172,7 +181,7 @@ test "a symbolic link packs as a link, never as what it points at" {
     }
 }
 
-test "a file of two names is a hard link in a tar, and whole twice in a zip" {
+test "a file of two names is a hard link in a tar and a cpio, and whole twice in a zip" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "one" });
@@ -191,6 +200,14 @@ test "a file of two names is a hard link in a tar, and whole twice in a zip" {
     const second = (try tr.next()).?;
     try std.testing.expectEqual(hold.Entry.Kind.hardlink, second.kind);
     try std.testing.expectEqualStrings("p/a", second.link);
+    const cpio = try packTree(gpa, tmp.dir, .cpio, .{}, All{}, &summary);
+    defer gpa.free(cpio);
+    try std.testing.expectEqual(@as(u64, 1), summary.links);
+    var cpio_in: std.Io.Reader = .fixed(cpio);
+    var cr: hold.cpio.Reader = .init(gpa, &cpio_in, &.{}, .{});
+    defer cr.deinit();
+    try std.testing.expectEqual(@as(u64, 3), (try cr.next()).?.size);
+    try std.testing.expectEqualStrings("a", (try cr.next()).?.link);
     const zip = try packTree(gpa, tmp.dir, .zip, .{}, All{}, &summary);
     defer gpa.free(zip);
     try std.testing.expectEqual(@as(u64, 2), summary.files);

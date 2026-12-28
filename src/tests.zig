@@ -7,7 +7,14 @@ test {
     _ = @import("time.zig");
     _ = @import("tar/Reader.zig");
     _ = @import("tar/Writer.zig");
+    _ = @import("ar/header.zig");
+    _ = @import("ar/Reader.zig");
+    _ = @import("ar/Writer.zig");
+    _ = @import("cpio/header.zig");
+    _ = @import("cpio/Reader.zig");
+    _ = @import("cpio/Writer.zig");
     _ = @import("Checked.zig");
+    _ = @import("Exact.zig");
     _ = @import("Bounded.zig");
     _ = @import("codec.zig");
     _ = @import("text.zig");
@@ -36,6 +43,8 @@ test {
     _ = @import("testing/any_test.zig");
     _ = @import("testing/extract_test.zig");
     _ = @import("testing/owners_test.zig");
+    _ = @import("testing/ar_test.zig");
+    _ = @import("testing/cpio_test.zig");
     _ = @import("testing/pack_test.zig");
     _ = @import("testing/sparse_test.zig");
     _ = @import("testing/contract_test.zig");

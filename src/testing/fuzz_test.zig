@@ -37,6 +37,49 @@ test "fuzz_test: tar archives" {
     } });
 }
 
+/// A format read forward with one more header to every entry: `Reader` is
+/// ar's or cpio's.
+fn forward(comptime Reader: type) fn (void, *std.testing.Smith) anyerror!void {
+    return struct {
+        fn run(_: void, smith: *std.testing.Smith) anyerror!void {
+            var bytes: [4096]u8 = undefined;
+            const n = smith.slice(&bytes);
+            var in: std.Io.Reader = .fixed(bytes[0..n]);
+            var r: Reader = .init(std.testing.allocator, &in, &.{}, .{ .limits = .{ .header = .fromRaw(2048), .directory = .fromRaw(1 << 16) } });
+            defer r.deinit();
+            var count: usize = 0;
+            while (count < 64) : (count += 1) {
+                const entry = (r.next() catch |e| switch (e) {
+                    error.Invalid, error.Truncated, error.LimitExceeded => return,
+                    else => return e,
+                }) orelse return;
+                var buffer: [64]u8 = undefined;
+                var sink: std.Io.Writer.Discarding = .init(&buffer);
+                const got = r.contents().streamRemaining(&sink.writer) catch {
+                    try std.testing.expect(r.err() != null);
+                    return;
+                };
+                try std.testing.expectEqual(entry.size, got);
+            }
+        }
+    }.run;
+}
+
+test "fuzz_test: ar archives" {
+    try std.testing.fuzz({}, forward(hold.ar.Reader), .{ .corpus = &.{
+        "!<arch>\n",
+        "!<arch>\n#1/4            0           0     0     100644  6         `\nname\x00\x00",
+    } });
+}
+
+test "fuzz_test: cpio archives" {
+    try std.testing.fuzz({}, forward(hold.cpio.Reader), .{ .corpus = &.{
+        "070701",
+        "070707000000000001100644000000000000000001000000000000000100000200000000002a\x00hi",
+        "\xc7\x71",
+    } });
+}
+
 fn paxRecords(_: void, smith: *std.testing.Smith) !void {
     var bytes: [512]u8 = undefined;
     const n = smith.slice(&bytes);

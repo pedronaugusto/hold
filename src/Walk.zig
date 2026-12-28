@@ -18,6 +18,8 @@ const ZipArchive = @import("zip/Archive.zig");
 const ZipRecord = @import("zip/Record.zig");
 const ZipStream = @import("zip/Stream.zig");
 const SevenzArchive = @import("sevenz/Archive.zig");
+const ArReader = @import("ar/Reader.zig");
+const CpioReader = @import("cpio/Reader.zig");
 
 /// The archive, already opened.
 pub const Source = union(enum) {
@@ -26,6 +28,8 @@ pub const Source = union(enum) {
     zip_stream: *ZipStream,
     /// Its password, for AES folders, is the archive's own (`open`'s).
     sevenz: *SevenzArchive,
+    ar: *ArReader,
+    cpio: *CpioReader,
     /// One opened by its content, compressed or not.
     any: *Any,
 
@@ -137,7 +141,7 @@ pub fn next(w: *Walk) Error!?Item {
     w.index = w.asked;
     w.asked += 1;
     switch (w.archive) {
-        .tar => |r| return .{ .entry = (r.next() catch |e| return w.mapTar(e)) orelse return w.ended() },
+        inline .tar, .ar, .cpio => |r| return .{ .entry = (r.next() catch |e| return w.mapForward(e)) orelse return w.ended() },
         .zip_stream => |s| return .{ .entry = ((s.next() catch |e| return mapStream(e)) orelse return null).entry },
         .zip => |a| {
             w.close();
@@ -184,8 +188,7 @@ fn inputFailed(w: *Walk) Error {
 /// reader's `error.ReadFailed` is `err`'s to say.
 pub fn contents(w: *Walk) Error!*Io.Reader {
     switch (w.archive) {
-        .tar => |r| return r.contents(),
-        .zip_stream => |s| return s.contents(),
+        inline .tar, .ar, .cpio, .zip_stream => |r| return r.contents(),
         .zip => |a| {
             const record = w.record orelse aegis.assert.never("Walk.contents: no entry was given");
             w.close();
@@ -206,7 +209,7 @@ pub fn contents(w: *Walk) Error!*Io.Reader {
 /// It borrows from the walk until the next entry.
 pub fn link(w: *Walk, entry: Entry) Error![]const u8 {
     switch (w.archive) {
-        .tar => return entry.link,
+        .tar, .ar, .cpio => return entry.link,
         .zip, .zip_stream, .sevenz => {},
     }
     const n = if (entry.size > name_.max_len) w.link_buffer.len else blk: {
@@ -225,7 +228,7 @@ pub fn link(w: *Walk, entry: Entry) Error![]const u8 {
 pub fn xattrs(w: *const Walk) ?TarReader.Xattrs {
     return switch (w.archive) {
         .tar => |r| r.xattrs(),
-        .zip, .zip_stream, .sevenz => null,
+        .zip, .zip_stream, .sevenz, .ar, .cpio => null,
     };
 }
 
@@ -234,20 +237,19 @@ pub fn xattrs(w: *const Walk) ?TarReader.Xattrs {
 pub fn segments(w: *const Walk) []const TarReader.Segment {
     return switch (w.archive) {
         .tar => |r| r.segments(),
-        .zip, .zip_stream, .sevenz => &.{},
+        .zip, .zip_stream, .sevenz, .ar, .cpio => &.{},
     };
 }
 
 /// What a contents reader of any format fails with.
-const Failure = TarReader.ContentsError || ZipStream.ContentsError || ZipArchive.Contents.Error || SevenzArchive.Error;
+const Failure = TarReader.ContentsError || ZipStream.ContentsError || ZipArchive.Contents.Error || SevenzArchive.Error || ArReader.ContentsError || CpioReader.ContentsError;
 
 /// What was wrong behind a contents reader's `error.ReadFailed`, the reason
 /// on the diagnostic where the entry's own bytes are at fault;
 /// `error.ReadFailed` where the archive's input was.
 pub fn err(w: *Walk) Error {
     const failure: ?Failure = switch (w.archive) {
-        .tar => |r| r.err(),
-        .zip_stream => |s| s.err(),
+        inline .tar, .ar, .cpio, .zip_stream => |r| r.err(),
         .zip => if (w.zip_open) w.zip_contents.err() else null,
         .sevenz => |a| a.err(),
     };
@@ -267,7 +269,10 @@ pub fn err(w: *Walk) Error {
     return e;
 }
 
-fn mapTar(w: *Walk, e: TarReader.NextError) Error {
+/// What a format read forward, one header after another, fails with.
+const ForwardError = TarReader.NextError || ArReader.NextError || CpioReader.NextError;
+
+fn mapForward(w: *Walk, e: ForwardError) Error {
     return switch (e) {
         error.Invalid => error.Invalid,
         error.Truncated => error.Truncated,

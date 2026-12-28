@@ -11,7 +11,8 @@ follow [Semantic Versioning](https://semver.org/).
 - `Extract.FsError`, and so `Extract.Error`, has the errors of setting owners, permissions and attributes: those of
   `std.Io.Dir.setFileOwner` and `std.Io.File.setPermissions`, `AttributesUnsupported` and `AttributeTooLarge`; and those of
   `std.Io.File.setLength` and seeking, for sparse files.
-- `Extract.Source` has a member `any`: a `switch` over it needs the arm.
+- `Extract.Source` has the members `any`, `ar` and `cpio`: a `switch` over it needs their arms.
+- `tar.Writer`: its private fields `interface`, `left` and `failure` are in one field, `body`.
 - `zip.Writer.BeginError` has `EntropyUnavailable` and `Canceled`, from an encrypted entry's salt: `zip.Writer.begin`,
   `zip.Writer.beginRaw` and `zip.Writer.add` return them.
 - `zip.Archive.Contents.decrypt`: its private keys (`cipher`, `mac`, `counter`, `keystream`, `used`) are in one field,
@@ -30,11 +31,17 @@ follow [Semantic Versioning](https://semver.org/).
   sparse entry's holes as holes, where it wrote their zeros, and counts them against `Extract.Options.total` as before.
   `Pack.Options.sparse` packs files so, where the filesystem says where their holes are. `Walk.segments` gives an
   entry's runs.
+- `ar` reads and writes ar archives: static libraries and Debian packages, with GNU's long names or BSD's. The index of
+  symbols is passed over.
+- `cpio` reads and writes cpio archives: the new ASCII format, with or without checksums when read, and the portable one;
+  the old binary one is read. A file's other names are hard links after it. `Any`, `Walk` and extraction take both
+  formats, and `pack` writes a cpio.
 - `Walk`: an opened archive's entries one at a time, whatever its format, each one's contents opened only when asked
   for.
 
 - `Any` opens an archive by what it holds, from a file, memory or a pipe: `detect` tells the format from the first
-  bytes, and a tar inside gzip, bzip2, xz, zstd or lz4 is decoded on the way, to no more than `Options.decoded` bytes.
+  bytes, and a tar, ar or cpio inside gzip, bzip2, xz, zstd or lz4 is decoded on the way, to no more than
+  `Options.decoded` bytes.
   `Walk` and `extract` take it as they take any other archive.
 
 - `pack` writes a directory's tree into an archive: names sorted, links as links, special files refused or passed

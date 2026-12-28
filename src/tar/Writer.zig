@@ -15,6 +15,7 @@ const Io = std.Io;
 const header = @import("header.zig");
 const pax = @import("pax.zig");
 const Entry = @import("../Entry.zig");
+const Exact = @import("../Exact.zig");
 const text = @import("../text.zig");
 const time = @import("../time.zig");
 
@@ -65,23 +66,18 @@ pub const Segment = header.Segment;
 /// Private: the archive.
 output: *Io.Writer,
 options: Options,
-/// Private: bytes written to the archive.
+/// Private: bytes written to the archive, the current entry's contents
+/// counted from its beginning.
 written: u64 = 0,
-/// Private: contents still owed by the current entry, and its padding.
-left: u64 = 0,
+/// Private: the current entry's padding.
 pad: u64 = 0,
 /// Private: an entry is open.
 open: bool = false,
 finished: bool = false,
 /// Private: the contents' writer.
-interface: Io.Writer,
-/// Private: why the contents' writer failed, when it was the entry.
-failure: ?ContentsError = null,
+body: Exact,
 
-pub const ContentsError = error{
-    /// More contents than the entry's size.
-    TooLong,
-};
+pub const ContentsError = Exact.Error;
 
 pub const BeginError = error{
     /// The entry's previous one still owes contents.
@@ -97,21 +93,14 @@ pub const BeginError = error{
     WriteFailed,
 };
 
-pub const EndError = error{
-    /// Fewer contents than the entry's size.
-    TooShort,
-    /// More contents than the entry's size, the last of them in the buffer
-    /// until now.
-    TooLong,
-    WriteFailed,
-};
+pub const EndError = Exact.EndError;
 
 pub const FinishError = EndError || error{EntryOpen};
 
 /// `buffer` stages the contents; any length works.
 pub fn init(output: *Io.Writer, buffer: []u8, options: Options) Writer {
     aegis.assert.invariant(options.blocking_factor != 0, "a blocking factor of zero blocks is a mistake");
-    return .{ .output = output, .options = options, .interface = .{ .vtable = &vtable, .buffer = buffer } };
+    return .{ .output = output, .options = options, .body = .init(output, buffer) };
 }
 
 /// Writes the entry's header (and any pax or GNU headers before it); the
@@ -164,7 +153,8 @@ pub fn begin(w: *Writer, h: Header) BeginError!void {
     header.putChecksum(&d.b, w.options.checksum);
     try w.raw(&d.b);
     if (map) |m| try w.sparseMap(m);
-    w.left = data;
+    w.body.begin(data);
+    w.written += data;
     w.pad = padding(data);
     w.open = true;
 }
@@ -401,8 +391,7 @@ fn draftNames(w: *Writer, d: *Draft, h: Header) BeginError!void {
 /// Ends the current entry: its contents must all have been written.
 pub fn end(w: *Writer) EndError!void {
     aegis.assert.invariant(w.open, "end ends an open entry");
-    w.drainStaged() catch return w.failure orelse error.WriteFailed;
-    if (w.left != 0) return error.TooShort;
+    try w.body.end();
     try w.zeros(w.pad);
     w.pad = 0;
     w.open = false;
@@ -414,14 +403,14 @@ pub fn add(w: *Writer, h: Header, bytes: []const u8) (BeginError || EndError || 
     var with_size = h;
     if (h.sparse == null and (h.entry.kind == .file or h.entry.kind == .hardlink)) with_size.entry.size = bytes.len;
     try w.begin(with_size);
-    w.interface.writeAll(bytes) catch return w.failure orelse error.WriteFailed;
+    try w.body.add(bytes);
     try w.end();
 }
 
 /// The current entry's contents.
 pub fn contents(w: *Writer) *Io.Writer {
     aegis.assert.invariant(w.open, "contents are an open entry's");
-    return &w.interface;
+    return &w.body.interface;
 }
 
 /// A pax global header: records every later entry takes. `h.entry` gives
@@ -563,44 +552,4 @@ fn longHeader(w: *Writer, flag: u8, long: []const u8, h: Header) BeginError!void
     try w.raw(&b);
     try w.raw(long);
     try w.zeros(1 + padding(len));
-}
-
-//=========================================================================
-// Contents
-
-const vtable: Io.Writer.VTable = .{ .drain = drain };
-
-fn drainStaged(w: *Writer) error{WriteFailed}!void {
-    const staged = w.interface.buffered();
-    if (staged.len == 0) return;
-    if (staged.len > w.left) {
-        w.failure = error.TooLong;
-        return error.WriteFailed;
-    }
-    try w.raw(staged);
-    w.left -= staged.len;
-    w.interface.end = 0;
-}
-
-fn drain(io_w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
-    const w: *Writer = @fieldParentPtr("interface", io_w);
-    try w.drainStaged();
-    var n: usize = 0;
-    for (data[0 .. data.len - 1]) |bytes| {
-        if (bytes.len > w.left) {
-            w.failure = error.TooLong;
-            return error.WriteFailed;
-        }
-        try w.raw(bytes);
-        w.left -= bytes.len;
-        n += bytes.len;
-    }
-    const last = data[data.len - 1];
-    if (@as(u128, last.len) * splat > w.left) {
-        w.failure = error.TooLong;
-        return error.WriteFailed;
-    }
-    for (0..splat) |_| try w.raw(last);
-    w.left -= last.len * splat;
-    return n + last.len * splat;
 }

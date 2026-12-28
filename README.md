@@ -1,7 +1,7 @@
 # hold
 
 hold reads and writes archives in Zig: tar (v7, ustar, pax and GNU, sparse
-files included), zip and 7z. It streams one entry at a time over
+files included), zip, 7z, ar and cpio. It streams one entry at a time over
 `std.Io.Reader` and `std.Io.Writer`, so neither a whole archive nor a whole
 entry has to fit in memory. Compression comes from
 [warp](https://github.com/pedronaugusto/warp), and extraction writes files
@@ -142,8 +142,14 @@ hostile-input rules.
   LZMA2, LZMA, zstd, DEFLATE or stored files, the header compressed, into a
   file or memory, since a 7z's start is written last. Nothing is encrypted
   or filtered there.
+- **ar**: reads static libraries and Debian packages, with GNU's and BSD's
+  long names, and writes either. The index of symbols is passed over and not
+  written (`ranlib` makes one), and a thin archive is refused.
+- **cpio**: reads the new ASCII format with or without checksums, the portable
+  one (odc) and the old binary one in either byte order; writes the new one
+  and odc. The other names of a file are given after it, as hard links.
 - **Opening by content**: `hold.Any` tells the format from the first bytes, and
-  reads a tar inside gzip, bzip2, xz, zstd or lz4. One wrapper is undone, not
+  reads a tar, ar or cpio inside gzip, bzip2, xz, zstd or lz4. One wrapper is undone, not
   two, and a zip or 7z inside one is refused.
 - **Extraction**: `hold.extract` writes any of them into a directory with
   the hostile-input rules on: names checked, no write through a link,
@@ -154,9 +160,10 @@ hostile-input rules.
   and names already in the directory replaced, kept or refused. Owners (by
   number) and a tar's extended attributes are left alone unless asked for, and
   then no attribute that grants anything is set.
-- **Packing**: `hold.pack` writes a directory into any archive hold writes, its
+- **Packing**: `hold.pack` writes a directory into a tar, zip, 7z or cpio, its
   names sorted, links kept as links, special files refused. With one time for
-  all and plain modes, the same contents make the same bytes.
+  all and plain modes, the same contents make the same bytes. An ar has no
+  directories, and is written a member at a time.
 
 ## Built with
 

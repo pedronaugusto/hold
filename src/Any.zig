@@ -16,9 +16,13 @@ const TarReader = @import("tar/Reader.zig");
 const ZipArchive = @import("zip/Archive.zig");
 const ZipStream = @import("zip/Stream.zig");
 const SevenzArchive = @import("sevenz/Archive.zig");
+const ArReader = @import("ar/Reader.zig");
+const ar_header = @import("ar/header.zig");
+const CpioReader = @import("cpio/Reader.zig");
+const cpio_header = @import("cpio/header.zig");
 
 /// The archive formats told apart.
-pub const Kind = enum { tar, zip, sevenz };
+pub const Kind = enum { tar, zip, sevenz, ar, cpio };
 
 /// The compressed formats told apart. A .lzma file has no signature and is
 /// not.
@@ -63,6 +67,9 @@ pub fn detect(head: []const u8) ?Found {
         const block = head[0..head_len];
         if (tar_header.isZero(block) or tar_header.checksumValid(block)) return .{ .archive = .tar };
     }
+    // After the tar, whose first name may start as either does.
+    if (starts(u8, head, ar_header.magic)) return .{ .archive = .ar };
+    if (cpio_header.starts(head)) return .{ .archive = .cpio };
     return null;
 }
 
@@ -100,6 +107,8 @@ pub const Archive = union(enum) {
     /// A zip read forward, by its local headers.
     zip_stream: *ZipStream,
     sevenz: *SevenzArchive,
+    ar: *ArReader,
+    cpio: *CpioReader,
 };
 
 const Opened = union(enum) {
@@ -108,6 +117,8 @@ const Opened = union(enum) {
     zip: ZipArchive,
     zip_stream: ZipStream,
     sevenz: SevenzArchive,
+    ar: ArReader,
+    cpio: CpioReader,
 };
 
 options: Options,
@@ -154,6 +165,8 @@ pub fn open(a: *Any, io: Io, gpa: Allocator, input: Input, options: Options) Ope
                 .diagnostic = options.diagnostic,
                 .password = options.password,
             }) },
+            .ar => a.opened = .{ .ar = .init(gpa, first, &.{}, .{ .limits = options.limits, .diagnostic = options.diagnostic }) },
+            .cpio => a.opened = .{ .cpio = .init(gpa, first, &.{}, .{ .limits = options.limits, .diagnostic = options.diagnostic }) },
         },
         .compressed => |compression| try a.openCompressed(gpa, first, compression),
     }
@@ -188,6 +201,8 @@ fn openCompressed(a: *Any, gpa: Allocator, input: *Io.Reader, compression: Compr
     };
     switch (kind) {
         .tar => a.opened = .{ .tar = .init(gpa, inner, &.{}, .{ .limits = limits, .diagnostic = a.options.diagnostic }) },
+        .ar => a.opened = .{ .ar = .init(gpa, inner, &.{}, .{ .limits = limits, .diagnostic = a.options.diagnostic }) },
+        .cpio => a.opened = .{ .cpio = .init(gpa, inner, &.{}, .{ .limits = limits, .diagnostic = a.options.diagnostic }) },
         .zip, .sevenz => return a.fail(.unsupported_feature, error.Unsupported),
     }
     a.compression = compression;
@@ -296,6 +311,11 @@ test detect {
     try std.testing.expectEqual(Found{ .compressed = .lz4 }, detect("\x04\x22\x4d\x18").?);
     try std.testing.expectEqual(Found{ .archive = .zip }, detect("PK\x05\x06").?);
     try std.testing.expectEqual(Found{ .archive = .sevenz }, detect("7z\xbc\xaf\x27\x1c").?);
+    try std.testing.expectEqual(Found{ .archive = .ar }, detect("!<arch>\n").?);
+    try std.testing.expectEqual(Found{ .archive = .cpio }, detect("070701" ++ @as([104]u8, @splat('0'))).?);
+    // A binary cpio's two bytes are not enough: its mode and name must be some.
+    try std.testing.expectEqual(@as(?Found, null), detect("\xc7\x71" ++ @as([24]u8, @splat(0))));
+    try std.testing.expectEqual(Found{ .archive = .cpio }, detect("\xc7\x71\x00\x00\x01\x00\xa4\x81" ++ @as([12]u8, @splat(0)) ++ "\x02\x00\x00\x00\x00\x00").?);
     // Text that starts as a signature does, a header cut short, and nothing.
     for ([_][]const u8{ "BZh9 is a name", "PK", "7z", "", "\x1f\x8b" }) |no| try std.testing.expectEqual(@as(?Found, null), detect(no));
     // A tar is told by its checksum, whatever its magic says.

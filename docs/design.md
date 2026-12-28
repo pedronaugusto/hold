@@ -79,11 +79,15 @@ signature header names where the header is, so it is written last: the output is
 can be written at an offset, or memory. Not written: encryption, and the filters of
 executables.
 
-**ar and cpio.** ar is read with GNU's and BSD's long names and written as either; its symbol
-tables are entries of kind `other`. cpio is read as newc, its checksum form, odc and the old
+**ar and cpio.** ar is read with GNU's and BSD's long names and written as either. Its symbol
+tables are passed over: they are the archive's own index, as a zip's directory is, and no
+member. GNU's table of long names leads the archive, so a writer that streams is told the
+names before the first member; BSD's names lead each member and are the default. An ar has
+no directories, so `pack` does not write one. cpio is read as newc, its checksum form, odc and the old
 binary form in both byte orders, and written as newc or odc. A newc file with several names
 has its contents under the last of them: the reader holds the names before it, within
-`Limits.directory`, and gives them as hard links after the file they name.
+`Limits.directory`, and gives them as hard links after the file they name. hold writes the
+contents under the first name, which every reader takes too: a stream need not know the last.
 
 **Owners and attributes.** Both are off unless asked for. `owners = .ids` gives each file the
 archive's numbers, never its names, which another machine's table would read as someone

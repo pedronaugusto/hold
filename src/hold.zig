@@ -1,4 +1,4 @@
-//! Archive formats, both ways: tar, zip and 7z read and written.
+//! Archive formats, both ways: tar, zip, 7z, ar and cpio read and written.
 //! Codecs come from warp, extraction's files from airlock.
 
 /// One entry of an archive, as every format describes one.
@@ -13,6 +13,10 @@ pub const tar = @import("tar.zig");
 pub const zip = @import("zip.zig");
 /// 7z archives.
 pub const sevenz = @import("sevenz.zig");
+/// ar archives: static libraries, Debian packages.
+pub const ar = @import("ar.zig");
+/// cpio archives: an initramfs, an RPM's payload.
+pub const cpio = @import("cpio.zig");
 /// The names extraction writes, and the links it makes.
 pub const name = @import("name.zig");
 /// An archive opened by what it holds, compressed or not.

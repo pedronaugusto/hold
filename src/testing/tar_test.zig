@@ -92,7 +92,7 @@ test "contents past the entry's size are TooLong, staged in the writer's buffer 
         // Unstaged, the write itself is refused.
         if (buffer.len == 0) {
             try std.testing.expectError(error.WriteFailed, tw.contents().writeAll("five!"));
-            try std.testing.expectEqual(@as(?hold.tar.Writer.ContentsError, error.TooLong), tw.failure);
+            try std.testing.expectEqual(@as(?hold.tar.Writer.ContentsError, error.TooLong), tw.body.failure);
         } else {
             try tw.contents().writeAll("five!");
             try std.testing.expectError(error.TooLong, tw.end());
