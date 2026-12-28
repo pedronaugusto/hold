@@ -9,6 +9,10 @@ follow [Semantic Versioning](https://semver.org/).
 ### Breaking
 
 - `Extract.Source` has a member `any`: a `switch` over it needs the arm.
+- `zip.Writer.BeginError` has `EntropyUnavailable` and `Canceled`, from an encrypted entry's salt: `zip.Writer.begin`,
+  `zip.Writer.beginRaw` and `zip.Writer.add` return them.
+- `zip.Archive.Contents.decrypt`: its private keys (`cipher`, `mac`, `counter`, `keystream`, `used`) are in one field,
+  `keys`.
 
 ### Added
 
@@ -25,6 +29,10 @@ follow [Semantic Versioning](https://semver.org/).
 - `pack` writes a directory's tree into a tar or a zip: names sorted, links as links, special files refused or passed
   over, one time and plain modes where the same contents must make the same bytes. `packChosen` asks the caller for each
   file as `extractChosen` does.
+
+- `zip.Writer.Header.encryption` encrypts an entry with WinZip AES (AE-2, 256-bit keys, or 128), written whole or
+  streamed. It hides and authenticates contents alone, and the format's key derivation is weak: see
+  `zip.Writer.Encryption`.
 
 ### Changed
 

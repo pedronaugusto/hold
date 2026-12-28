@@ -106,8 +106,10 @@ hostile-input rules.
 - **zip**: reads through the central directory or forward, ZIP64 and data
   descriptors both ways, Info-ZIP's Unicode path, Unix and timestamp fields
   and NTFS times; entries whose data overlap are refused. WinZip AES (128-
-  and 256-bit) is read; ZipCrypto, PKWARE's strong encryption and AES-192 are
-  refused by name, and nothing is written encrypted. Methods: stored,
+  and 256-bit) is read and written: it hides contents, not names, and the
+  format's key derivation is weak, so the password has to be a long one.
+  ZipCrypto, PKWARE's strong encryption and AES-192 are refused by name.
+  Methods: stored,
   DEFLATE and zstd both ways; Deflate64, bzip2, LZMA and xz read. PPMd is
   refused by name. A name without the UTF-8 flag is UTF-8 when it is
   well formed, code page 437 decoded when an MS-DOS host wrote it, and its

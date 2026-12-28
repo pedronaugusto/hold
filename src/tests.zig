@@ -23,6 +23,7 @@ test {
     _ = @import("testing/git_test.zig");
     _ = @import("testing/tar_test.zig");
     _ = @import("testing/zip_test.zig");
+    _ = @import("testing/encryption_test.zig");
     _ = @import("name.zig");
     _ = @import("Walk.zig");
     _ = @import("Any.zig");

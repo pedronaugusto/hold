@@ -16,6 +16,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const warp = @import("warp");
 const format = @import("format.zig");
+const aes = @import("aes.zig");
 const codec = @import("../codec.zig");
 const Entry = @import("../Entry.zig");
 const text = @import("../text.zig");
@@ -77,6 +78,24 @@ pub const Header = struct {
     /// The UTF-8 flag (bit 11); null sets it for a name that is not ASCII
     /// and is well-formed UTF-8.
     utf8: ?bool = null,
+    /// Encrypts a file's contents, or a symbolic link's target; other
+    /// entries have none. Not for `beginRaw`, whose bytes are written as
+    /// they are.
+    encryption: ?Encryption = null,
+};
+
+/// WinZip AES, version AE-2: what 7-Zip, WinZip and libarchive open with
+/// the password. It hides and authenticates the contents, and nothing
+/// else: names, sizes, times and comments stay readable, and an entry can
+/// be taken out, moved or put in by anyone. The format fixes how the
+/// password becomes a key, at 1,000 rounds of PBKDF2-HMAC-SHA1, which is
+/// quick to guess against: only a long random password protects much.
+pub const Encryption = struct {
+    /// Borrowed until the entry's first byte is written.
+    password: *const aegis.SecretBytes,
+    strength: aes.Strength = .aes256,
+    /// Each entry's salt is drawn from its `randomSecure`.
+    io: Io,
 };
 
 pub const Dos = struct { date: u16, time: u16 };
@@ -102,6 +121,9 @@ current: ?Current = null,
 /// Private: the current entry's encoder, from `begin` until `end` ends its
 /// stream. It must not move while its writer is used.
 encoder: ?codec.Encoder = null,
+/// Private: what encrypts the current entry, between the encoder and
+/// `counter`; allocated for an encrypted entry only.
+sealer: ?*aes.Writer = null,
 /// Private: the compressed bytes, counted on their way out, and where they
 /// are staged (warp's encoders write into a writer's buffer).
 counter: Io.Writer,
@@ -125,6 +147,8 @@ pub const Current = struct {
     compressed: u64 = 0,
     raw: ?Raw = null,
     dos: Dos,
+    /// The strength it is encrypted with.
+    sealed: ?aes.Strength = null,
 };
 
 pub const ContentsError = error{
@@ -142,6 +166,10 @@ pub const BeginError = error{
     TooLarge,
     /// warp has no encoder for the method.
     UnsupportedMethod,
+    /// No random bytes for an encrypted entry's salt.
+    EntropyUnavailable,
+    /// While they were asked for.
+    Canceled,
     WriteFailed,
     OutOfMemory,
 };
@@ -168,6 +196,7 @@ pub fn init(gpa: Allocator, output: *Io.Writer, options: Options) Writer {
 
 pub fn deinit(w: *Writer) void {
     if (w.encoder) |*encoder| encoder.deinit();
+    w.releaseSealer();
     w.directory.deinit(w.gpa);
     w.* = undefined;
 }
@@ -178,14 +207,18 @@ pub fn begin(w: *Writer, h: Header) BeginError!*Io.Writer {
     if (w.current != null) return error.EntryOpen;
     w.counter.buffer = &w.counter_buffer;
     w.counter.end = 0;
-    // Before the header: a method warp has no encoder for writes nothing.
+    // Before the header: a method warp has no encoder for, or a salt there is
+    // no randomness for, writes nothing.
+    const sealed = try w.makeSealer(h);
+    errdefer w.releaseSealer();
     w.encoder = @as(codec.Encoder, undefined);
-    w.encoder.?.init(w.gpa, methodOf(h, null), &w.counter, .{ .level = h.level, .size = h.size }) catch |e| {
+    w.encoder.?.init(w.gpa, methodOf(h, null), if (sealed) &w.sealer.?.interface else &w.counter, .{ .level = h.level, .size = h.size }) catch |e| {
         w.encoder = null;
         return e;
     };
     errdefer w.releaseEncoder();
     try w.start(h, null, null);
+    if (w.sealer) |sealer| try sealer.start();
     return &w.front;
 }
 
@@ -193,6 +226,7 @@ pub fn begin(w: *Writer, h: Header) BeginError!*Io.Writer {
 /// another archive): the header's method names them, `raw` declares them,
 /// and they follow through the writer returned, then `end`.
 pub fn beginRaw(w: *Writer, h: Header, declared: Raw) BeginError!*Io.Writer {
+    aegis.assert.invariant(h.encryption == null, "zip.Writer.beginRaw: the bytes are written as they are");
     try w.start(h, declared, null);
     w.counter.buffer = &w.counter_buffer;
     w.counter.end = 0;
@@ -211,13 +245,7 @@ pub fn add(w: *Writer, h: Header, bytes: []const u8) (BeginError || EndError)!vo
     // deflated.
     if (header.method == .stored or contents.len == 0 or h.entry.kind != .file) {
         header.method = .stored;
-        try w.start(header, null, .{ .crc = crc, .size = contents.len, .compressed = contents.len });
-        try w.output.writeAll(contents);
-        w.offset += contents.len;
-        w.current.?.compressed = contents.len;
-        w.current.?.size = contents.len;
-        w.current.?.crc = .{ .value = crc };
-        return w.close();
+        return w.place(header, crc, contents.len, contents);
     }
     // Compressed into memory first: the local header knows every size.
     var squeezed: Io.Writer.Allocating = .init(w.gpa);
@@ -232,11 +260,30 @@ pub fn add(w: *Writer, h: Header, bytes: []const u8) (BeginError || EndError)!vo
         header.method = .stored;
         data = contents;
     }
-    try w.start(header, null, .{ .crc = crc, .size = contents.len, .compressed = data.len });
-    try w.output.writeAll(data);
-    w.offset += data.len;
-    w.current.?.compressed = data.len;
-    w.current.?.size = contents.len;
+    return w.place(header, crc, contents.len, data);
+}
+
+/// An entry whose header knows all of it: `data` is its contents, `size`
+/// bytes long before the header's method compressed them.
+fn place(w: *Writer, h: Header, crc: u32, size: u64, data: []const u8) (BeginError || EndError)!void {
+    if (w.current != null) return error.EntryOpen;
+    const sealed = try w.makeSealer(h);
+    defer w.releaseSealer();
+    const extra: u64 = if (sealed) aes.overhead(@backingInt(h.encryption.?.strength)) else 0;
+    try w.start(h, null, .{ .crc = crc, .size = size, .compressed = data.len + extra });
+    if (w.sealer) |sealer| {
+        w.counter.buffer = &w.counter_buffer;
+        w.counter.end = 0;
+        try sealer.start();
+        try sealer.interface.writeAll(data);
+        try sealer.finish();
+        try w.counter.flush();
+    } else {
+        try w.output.writeAll(data);
+        w.offset += data.len;
+        w.current.?.compressed = data.len;
+    }
+    w.current.?.size = size;
     w.current.?.crc = .{ .value = crc };
     return w.close();
 }
@@ -253,6 +300,10 @@ pub fn end(w: *Writer) EndError!void {
             if (cur.header.size) |n| if (n != cur.size) return error.TooShort;
             encoder.finish() catch return error.WriteFailed;
             w.releaseEncoder();
+        }
+        if (w.sealer) |sealer| {
+            sealer.finish() catch return error.WriteFailed;
+            w.releaseSealer();
         }
         w.counter.flush() catch return w.failure orelse error.WriteFailed;
     } else {
@@ -316,6 +367,27 @@ fn releaseEncoder(w: *Writer) void {
     w.encoder = null;
 }
 
+/// The entry's encrypting writer, over `counter`, where its header asks for
+/// one; whether it does.
+fn makeSealer(w: *Writer, h: Header) BeginError!bool {
+    const encryption = h.encryption orelse return false;
+    if (h.entry.kind != .file and h.entry.kind != .symlink) return false;
+    var salt: [16]u8 = undefined;
+    const drawn = salt[0..aes.saltLen(@backingInt(encryption.strength))];
+    try encryption.io.randomSecure(drawn);
+    const sealer = try w.gpa.create(aes.Writer);
+    sealer.init(&w.counter, encryption.strength, drawn, encryption.password);
+    w.sealer = sealer;
+    return true;
+}
+
+fn releaseSealer(w: *Writer) void {
+    const sealer = w.sealer orelse return;
+    sealer.deinit();
+    w.gpa.destroy(sealer);
+    w.sealer = null;
+}
+
 /// Little-endian fields written in place.
 const Out = struct {
     bytes: []u8,
@@ -324,6 +396,18 @@ const Out = struct {
         const n = @divExact(@typeInfo(T).int.bits, 8);
         std.mem.writeInt(T, o.bytes[o.at..][0..n], v, .little);
         o.at += n;
+    }
+
+    /// WinZip's field: AE-2, so that no CRC of the contents is told, the
+    /// strength, and the method inside the encryption.
+    fn aesField(o: *Out, strength: aes.Strength, method: Method) void {
+        o.int(u16, format.Extra.aes);
+        o.int(u16, aes_field_len - 4);
+        o.int(u16, 2);
+        o.int(u8, 'A');
+        o.int(u8, 'E');
+        o.int(u8, @backingInt(strength));
+        o.int(u16, @backingInt(method));
     }
 };
 
@@ -380,6 +464,7 @@ fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw) BeginError!void 
     const method = methodOf(h, raw_info);
     const size_known: ?u64 = if (known) |k| k.size else h.size;
     const descriptor = h.descriptor or known == null;
+    const sealed: ?aes.Strength = if (w.sealer != null) h.encryption.?.strength else null;
     const big_size = if (size_known) |n| n >= 0xffffffff else false;
     const big_compressed = if (known) |k| k.compressed >= 0xffffffff else false;
     const local_zip64 = switch (h.zip64) {
@@ -392,13 +477,14 @@ fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw) BeginError!void 
     if (descriptor) flags |= format.Flags.descriptor;
     const utf8 = h.utf8 orelse (!text.isAscii(e.name) and text.validUtf8(e.name));
     if (utf8) flags |= format.Flags.utf8;
+    if (sealed != null) flags |= format.Flags.encrypted;
     const dos = h.dos orelse blk: {
         const d = format.toDos(e.mtime orelse Entry.seconds(0));
         break :blk Dos{ .date = d.date, .time = d.time };
     };
-    const need = h.needed orelse needed(method, e.kind, local_zip64);
+    const need = h.needed orelse @max(needed(method, e.kind, local_zip64), if (sealed != null) needed(.aes, e.kind, false) else 0);
 
-    var extra_buf: [9 + 20]u8 = undefined;
+    var extra_buf: [9 + 20 + aes_field_len]u8 = undefined;
     var x: Out = .{ .bytes = &extra_buf };
     if (local_zip64) {
         x.int(u16, format.Extra.zip64);
@@ -413,6 +499,7 @@ fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw) BeginError!void 
         x.at += 1;
         x.int(i32, t);
     };
+    if (sealed) |strength| x.aesField(strength, method);
     const own_extra = extra_buf[0..x.at];
     if (own_extra.len + h.extra.len > 0xffff) return error.TooLarge;
     // The central record's extra fields and memory, before a byte of the entry
@@ -428,10 +515,10 @@ fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw) BeginError!void 
     f.int(u32, format.local_sig);
     f.int(u16, need);
     f.int(u16, flags);
-    f.int(u16, @backingInt(method));
+    f.int(u16, @backingInt(if (sealed != null) .aes else method));
     f.int(u16, dos.time);
     f.int(u16, dos.date);
-    f.int(u32, if (known) |k| (if (h.descriptor) 0 else k.crc) else 0);
+    f.int(u32, if (known) |k| (if (h.descriptor or sealed != null) 0 else k.crc) else 0);
     f.int(u32, if (local_zip64) 0xffffffff else if (known) |k| (if (h.descriptor and method != .stored) 0 else @as(u32, @intCast(k.compressed))) else 0);
     f.int(u32, if (local_zip64) 0xffffffff else if (size_known) |n| @as(u32, @intCast(n)) else 0);
     f.int(u16, @intCast(e.name.len));
@@ -450,6 +537,7 @@ fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw) BeginError!void 
         .descriptor = descriptor,
         .raw = raw_info,
         .dos = dos,
+        .sealed = sealed,
     };
 }
 
@@ -462,7 +550,8 @@ fn unixTime(e: Entry) ?i32 {
 fn close(w: *Writer) EndError!void {
     const cur = w.current.?;
     defer w.current = null;
-    const crc = cur.crc.final();
+    // AE-2 has none: it would tell short contents without the password.
+    const crc = if (cur.sealed != null) 0 else cur.crc.final();
     const zip64_needed = cur.size >= 0xffffffff or cur.compressed >= 0xffffffff;
     if (zip64_needed and cur.header.zip64 == .never) return error.TooLarge;
     if (cur.descriptor) {
@@ -483,8 +572,9 @@ fn close(w: *Writer) EndError!void {
 }
 
 /// The longest extra fields of the writer's own in a central record: ZIP64's
-/// three values and the modification time.
-const central_extra_len = 4 + 24 + 9;
+/// three values, the modification time and WinZip's AES field.
+const central_extra_len = 4 + 24 + 9 + aes_field_len;
+const aes_field_len = 11;
 
 /// Into the memory `start` reserved, its extra fields within a record's
 /// length as `start` checked.
@@ -510,6 +600,7 @@ fn central(w: *Writer, cur: Current, crc: u32) void {
         x.at += 1;
         x.int(i32, t);
     };
+    if (cur.sealed) |strength| x.aesField(strength, cur.method);
     const theirs = h.central_extra orelse h.extra;
     const extra_len = x.at + theirs.len;
     const needed_now = if (h.needed == null and (big_size or big_compressed or big_offset)) @max(cur.needed, 45) else cur.needed;
@@ -519,7 +610,7 @@ fn central(w: *Writer, cur: Current, crc: u32) void {
     f.int(u16, h.made_by orelse w.options.made_by);
     f.int(u16, needed_now);
     f.int(u16, cur.flags);
-    f.int(u16, @backingInt(cur.method));
+    f.int(u16, @backingInt(if (cur.sealed != null) .aes else cur.method));
     f.int(u16, cur.dos.time);
     f.int(u16, cur.dos.date);
     f.int(u32, crc);

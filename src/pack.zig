@@ -36,6 +36,8 @@ pub const Options = struct {
     /// theirs is the one contents a forward reader finds no end to.
     method: ZipWriter.Method = .deflate,
     level: ?i32 = null,
+    /// zip only: files and symbolic links encrypted with a password.
+    encryption: ?ZipWriter.Encryption = null,
     /// A file passed over wherever it is met: the archive itself, when it is
     /// being written inside the tree.
     except: ?airlock.FileId = null,
@@ -368,15 +370,16 @@ const Packer = struct {
                 try w.end();
             },
             .zip => |w| {
-                const r = contents orelse return w.add(.{ .entry = e }, "");
+                const encryption = p.options.encryption;
+                const r = contents orelse return w.add(.{ .entry = e, .encryption = encryption }, "");
                 if (e.size == 0) {
                     // Its sizes in its header, as a forward reader needs a
                     // stored entry's: nothing is copied, only the end seen.
                     var nowhere: Io.Writer = .failing;
                     try p.copy(r, &nowhere, 0);
-                    return w.add(.{ .entry = e }, "");
+                    return w.add(.{ .entry = e, .encryption = encryption }, "");
                 }
-                const out = try w.begin(.{ .entry = e, .size = e.size, .level = p.options.level, .method = p.options.method });
+                const out = try w.begin(.{ .entry = e, .size = e.size, .level = p.options.level, .method = p.options.method, .encryption = encryption });
                 try p.copy(r, out, e.size);
                 try w.end();
             },

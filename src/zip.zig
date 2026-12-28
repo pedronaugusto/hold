@@ -1,6 +1,6 @@
 //! zip: read through the central directory (`Archive`) or forward
 //! (`Stream`), written by `Writer`; ZIP64, data descriptors, Info-ZIP's
-//! fields, WinZip AES read; methods through warp.
+//! fields, WinZip AES; methods through warp.
 
 /// Reads an archive through its central directory.
 pub const Archive = @import("zip/Archive.zig");
