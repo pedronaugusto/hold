@@ -35,6 +35,16 @@ in its `# ` lines, why.
 - `libarchive/7zip_*`: the 7z archives of libarchive 3.8.1's test suite;
   its three self-extractors are left out (hold reads no self-extractor).
 
+- `ar/`: two files, one with a long name, by Apple's `ar` (`apple.ar`, BSD's
+  long names) and by LLVM's (`llvm-gnu.ar`, GNU's table of names).
+- `cpio/`: a file, a hard link and a symbolic link to it and a directory by
+  bsdcpio 3.5.3, as newc and as odc.
+- `tar/gtar-sparse10.tar`: a file of 1 MiB with one block of data, by GNU tar
+  1.35 with `--format=posix --sparse-version=1.0`.
+- `any/gtar-pax.tar.bz2`: `tar/gtar-pax.tar` by bzip2 1.0.8.
+
+  These are of macOS too, 2026-12-28, their manifests by libarchive 3.8.11.
+
 Names are compared in NFC: libarchive's macOS build hands names out in NFD.
 A `.hold` file's reasons name each divergence: a time read from another field,
 a method refused by name, an encryption libarchive does not read.

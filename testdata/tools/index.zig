@@ -32,6 +32,9 @@ const blocks = [_]struct { name: []const u8, sets: []const [2][]const u8 }{
     .{ .name = "tar", .sets = &.{ .{ "libarchive", ".tar" }, .{ "tar", ".tar" } } },
     .{ .name = "zip", .sets = &.{ .{ "libarchive", ".zip" }, .{ "libarchive", ".zipx" }, .{ "zip", ".zip" } } },
     .{ .name = "sevenz", .sets = &.{ .{ "libarchive", ".7z" }, .{ "sevenz", ".7z" } } },
+    .{ .name = "ar", .sets = &.{.{ "ar", ".ar" }} },
+    .{ .name = "cpio", .sets = &.{.{ "cpio", ".cpio" }} },
+    .{ .name = "compressed", .sets = &.{.{ "any", ".tar.bz2" }} },
 };
 
 pub fn main(init: std.process.Init) !void {

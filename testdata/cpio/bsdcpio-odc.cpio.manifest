@@ -1,0 +1,4 @@
+file 6 644 1600000000 a9bc80cca21f28b3 a.txt	
+hardlink 6 644 1600000000 a9bc80cca21f28b3 hard	a.txt
+symlink 0 755 1600000000 cbf29ce484222325 link	a.txt
+directory 0 755 1600000000 cbf29ce484222325 d	

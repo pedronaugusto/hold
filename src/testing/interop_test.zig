@@ -299,3 +299,37 @@ test "7z: the rivals' archives read as libarchive reads them" {
     }
     try std.testing.expectEqual(@as(usize, 0), failures);
 }
+
+/// The manifest of an archive of any format, told by what it holds and read
+/// forward.
+fn walkManifest(gpa: std.mem.Allocator, archive: []const u8, out: *std.Io.Writer) !void {
+    var any: hold.Any = undefined;
+    any.open(std.testing.io, gpa, .{ .memory = archive }, .{}) catch |err| return out.print("error {s}\n", .{@errorName(err)});
+    defer any.deinit();
+    var walk: hold.Walk = .init(.{ .any = &any }, .{});
+    defer walk.deinit();
+    while (true) {
+        const item = (walk.next() catch |err| return out.print("error {s}\n", .{@errorName(err)})) orelse return;
+        const e = item.entry;
+        var fnv: Fnv = .{};
+        if (e.kind == .file) stored(try walk.contents(), &fnv, e.size) catch return out.print("error {s}\n", .{@errorName(walk.err())});
+        const link = walk.link(e) catch |err| return out.print("error {s}\n", .{@errorName(err)});
+        const secs = if (e.mtime) |t| @divFloor(t.nanoseconds, std.time.ns_per_s) else 0;
+        try out.print("{s} {d} {o} {d} {x:0>16} {s}\t{s}\n", .{ kindName(e.kind), fnv.n, e.mode orelse 0, secs, fnv.h, e.name, if (e.kind == .symlink) link else e.link });
+    }
+}
+
+test "ar, cpio and a tar by bzip2: other tools' archives read as libarchive reads them" {
+    const gpa = std.testing.allocator;
+    var failures: usize = 0;
+    for ([_][]const testdata.Case{ &testdata.ar, &testdata.cpio, &testdata.compressed }) |cases| for (cases) |case| {
+        var got: std.Io.Writer.Allocating = .init(gpa);
+        defer got.deinit();
+        try walkManifest(gpa, case.archive, &got.writer);
+        if (!sameManifest(case.manifest, got.written())) {
+            failures += 1;
+            std.debug.print("\n== {s}\n-- libarchive\n{s}-- hold\n{s}", .{ case.name, case.manifest, got.written() });
+        }
+    };
+    try std.testing.expectEqual(@as(usize, 0), failures);
+}

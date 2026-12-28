@@ -49,6 +49,7 @@ pub const tar = [_]Case{
     .{ .name = "tar/gtar-oldgnu.tar", .archive = @embedFile("tar/gtar-oldgnu.tar"), .manifest = @embedFile("tar/gtar-oldgnu.tar.manifest") },
     .{ .name = "tar/gtar-pax.tar", .archive = @embedFile("tar/gtar-pax.tar"), .manifest = @embedFile("tar/gtar-pax.tar.manifest") },
     .{ .name = "tar/gtar-posix.tar", .archive = @embedFile("tar/gtar-posix.tar"), .manifest = @embedFile("tar/gtar-posix.tar.manifest") },
+    .{ .name = "tar/gtar-sparse10.tar", .archive = @embedFile("tar/gtar-sparse10.tar"), .manifest = @embedFile("tar/gtar-sparse10.tar.manifest") },
     .{ .name = "tar/gtar-ustar.tar", .archive = @embedFile("tar/gtar-ustar.tar"), .manifest = @embedFile("tar/gtar-ustar.tar.manifest") },
     .{ .name = "tar/gtar-v7.tar", .archive = @embedFile("tar/gtar-v7.tar"), .manifest = @embedFile("tar/gtar-v7.tar.manifest") },
     .{ .name = "tar/python-gnu.tar", .archive = @embedFile("tar/python-gnu.tar"), .manifest = @embedFile("tar/python-gnu.tar.manifest") },
@@ -201,6 +202,20 @@ pub const sevenz = [_]Case{
     .{ .name = "sevenz/bsdtar38-ppmd.7z", .archive = @embedFile("sevenz/bsdtar38-ppmd.7z"), .manifest = @embedFile("sevenz/bsdtar38-ppmd.7z.hold") },
     .{ .name = "sevenz/bsdtar38-store.7z", .archive = @embedFile("sevenz/bsdtar38-store.7z"), .manifest = @embedFile("sevenz/bsdtar38-store.7z.manifest") },
     .{ .name = "sevenz/bsdtar38-zstd.7z", .archive = @embedFile("sevenz/bsdtar38-zstd.7z"), .manifest = @embedFile("sevenz/bsdtar38-zstd.7z.manifest") },
+};
+
+pub const ar = [_]Case{
+    .{ .name = "ar/apple.ar", .archive = @embedFile("ar/apple.ar"), .manifest = @embedFile("ar/apple.ar.manifest") },
+    .{ .name = "ar/llvm-gnu.ar", .archive = @embedFile("ar/llvm-gnu.ar"), .manifest = @embedFile("ar/llvm-gnu.ar.manifest") },
+};
+
+pub const cpio = [_]Case{
+    .{ .name = "cpio/bsdcpio-newc.cpio", .archive = @embedFile("cpio/bsdcpio-newc.cpio"), .manifest = @embedFile("cpio/bsdcpio-newc.cpio.manifest") },
+    .{ .name = "cpio/bsdcpio-odc.cpio", .archive = @embedFile("cpio/bsdcpio-odc.cpio"), .manifest = @embedFile("cpio/bsdcpio-odc.cpio.manifest") },
+};
+
+pub const compressed = [_]Case{
+    .{ .name = "any/gtar-pax.tar.bz2", .archive = @embedFile("any/gtar-pax.tar.bz2"), .manifest = @embedFile("any/gtar-pax.tar.bz2.manifest") },
 };
 
 /// git's own archives of one tree (git 2.56.0): hold's writers must give
