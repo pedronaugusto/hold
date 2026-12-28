@@ -635,6 +635,11 @@ const Extraction = struct {
     /// between them, which a filesystem that has holes leaves as one. A hole
     /// counts as the zeros it reads as.
     fn sparse(x: *Extraction, f: Io.File, contents: *Io.Reader, runs: []const TarReader.Segment, size: u64) Error!void {
+        // The whole length first, the last hole with it: one past the total,
+        // or longer than the filesystem's files may be, is refused before a
+        // run is written far into it.
+        if (x.options.total) |limit| if (size > Limits.left(limit, x.summary.bytes)) return x.fail(.entry_limit, error.LimitExceeded);
+        try f.setLength(x.io, size);
         var buffer: [64 * 1024]u8 = undefined;
         var w = f.writer(x.io, &buffer);
         var at: u64 = 0;
@@ -646,8 +651,6 @@ const Extraction = struct {
         }
         w.interface.flush() catch return writeError(w.err);
         try x.hole(contents, size - at);
-        // The last hole, or nothing where the last run ends the file.
-        try f.setLength(x.io, size);
     }
 
     /// Passes over `len` zeros of the contents, whose reader makes none to do

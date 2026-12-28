@@ -100,7 +100,8 @@ otherwise with its set-user-ID bit on; `mode = .data` still drops that bit. `att
 **Sparse files.** `tar.Writer` takes an entry's runs of data, and `pack` asks the filesystem
 for them where told to (`sparse`): reading a file to look for zeros would read it twice. Extraction leaves a sparse
 entry's holes as holes, and still counts them against `Options.total`: what the file claims to hold is what
-a later copy of it costs.
+a later copy of it costs. The file is given its whole length before its first run, so one past the total or past
+what the filesystem's files may be is refused before anything of it is written.
 
 ## Hostile input
 
