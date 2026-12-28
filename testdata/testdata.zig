@@ -210,8 +210,8 @@ pub const ar = [_]Case{
 };
 
 pub const cpio = [_]Case{
-    .{ .name = "cpio/bsdcpio-newc.cpio", .archive = @embedFile("cpio/bsdcpio-newc.cpio"), .manifest = @embedFile("cpio/bsdcpio-newc.cpio.manifest") },
-    .{ .name = "cpio/bsdcpio-odc.cpio", .archive = @embedFile("cpio/bsdcpio-odc.cpio"), .manifest = @embedFile("cpio/bsdcpio-odc.cpio.manifest") },
+    .{ .name = "cpio/bsdcpio-newc.cpio", .archive = @embedFile("cpio/bsdcpio-newc.cpio"), .manifest = @embedFile("cpio/bsdcpio-newc.cpio.hold") },
+    .{ .name = "cpio/bsdcpio-odc.cpio", .archive = @embedFile("cpio/bsdcpio-odc.cpio"), .manifest = @embedFile("cpio/bsdcpio-odc.cpio.hold") },
 };
 
 pub const compressed = [_]Case{

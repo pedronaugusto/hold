@@ -1,0 +1,5 @@
+# newc carries a file's contents with the last of its names; hold gives that name the contents and the others as links to it.
+file 6 644 1600000000 a9bc80cca21f28b3 hard	
+hardlink 0 644 1600000000 cbf29ce484222325 a.txt	hard
+symlink 0 755 1600000000 cbf29ce484222325 link	a.txt
+directory 0 755 1600000000 cbf29ce484222325 d	
