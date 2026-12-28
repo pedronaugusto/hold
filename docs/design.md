@@ -1,6 +1,6 @@
 # hold: design
 
-Archive formats, both ways: tar and zip read and written, 7z read.
+Archive formats, both ways: tar, zip, 7z, ar and cpio read and written.
 
 hold owns the containers: headers, directories, entry names, how an archive is laid out,
 and the refusal of hostile input. It owns no codec: every compression method is **warp**'s.
@@ -13,19 +13,86 @@ those packages depends on hold.
 | Question | Decision | Why |
 |---|---|---|
 | Codecs | warp only, called by method. A method warp lacks is `error.UnsupportedMethod`, the method on the `Diagnostic`, and reads once warp has it. | One owner per job. Through warp hold reads stored, DEFLATE, Deflate64 (streamed), zstd, bzip2, LZMA and LZMA2 (raw, properties given apart: zip method 14 and 7z), xz, and xz's filters as readers of their own (7z's Delta and branch converters). |
-| bzip2 | Read only. | warp decodes bzip2 and has no encoder. |
+| bzip2 | Read only. | warp decodes bzip2 and has no encoder. A zip entry or a 7z folder is written with it once warp has one: the method's name is all hold adds. |
 | Streaming | Every reader and writer works on `std.Io.Reader` and `std.Io.Writer`, one entry at a time; an entry's contents are a reader of exactly its size. Only a zip's central directory and a 7z header are held in memory, bounded by `Limits.directory`; what a 7z header describes in a byte or less (folders, substreams, packed streams, coders) is bounded by `Limits.entries` too. An extraction keeps the names of what it writes and its links' targets, in all no more than `Limits.directory`. | A forward tar or zip read works on a pipe. Holding the directory is what every rival does: metadata, not contents. |
 | zip reading | Two readers: `zip.Archive` reads the central directory (a file or memory, random access); `zip.Stream` reads local headers forward, for pipes. `zip.Stream` refuses a stored entry with a data descriptor, and an encrypted one (`error.Unsupported`). | A stored entry's end with a descriptor cannot be found forward: scanning for the descriptor's signature is ambiguous, since it may occur in the data. |
 | zip features | ZIP64 and data descriptors both ways; the UTF-8 flag (bit 11); Info-ZIP's Unicode path (0x7075, used when its CRC matches the header name); extended timestamps (0x5455); NTFS times (0x000a); Info-ZIP Unix uid and gid (0x7875); comments; an entry's compressed bytes written as they are (`zip.Writer.beginRaw`). Bytes before the archive (a self-extractor's program) are skipped. | The set libarchive, Go and the Rust crate read. git, and so relic, writes 0x5455 and ZIP64. |
-| zip encryption | WinZip AES read (AE-1 and AE-2; 128 and 256 bits). Not written. AES-192, which std has no cipher for, ZipCrypto and PKWARE's strong encryption are `error.UnsupportedEncryption`. | AES is the only zip scheme with integrity (its HMAC). Writing it would ship the format's fixed PBKDF2-SHA1 at 1,000 iterations, too weak to offer as protection. ZipCrypto falls to a known-plaintext attack (Biham and Kocher, 1994): reading it protects nothing, writing it misleads. The password is an `aegis.SecretBytes`, erased once the keys are derived. |
-| tar features | Read: v7, ustar, pax (local and global headers; names, owner, size, times and `hdrcharset` on the `Entry`, `SCHILY.xattr.*` through `xattrs`, and every keyword through `records`), GNU (long names `L`, long links `K`, base-256 numbers, old sparse `S`), sparse files as pax 0.0, 0.1 and 1.0. Write: ustar, pax (the default) and GNU, no sparse. | The read set is libarchive's and Go's. Sparse writing needs a filesystem scan, and hold has no filesystem source. |
+| zip encryption | WinZip AES both ways (AE-1 and AE-2 read, AE-2 written; 128 and 256 bits, 256 unless asked), its salt drawn from the caller's `Io` for each entry and the keys held as aegis secrets. ZipCrypto read only. AES-192, which std has no cipher for, and PKWARE's strong encryption are `error.UnsupportedEncryption`. | AES is the only zip scheme with integrity (its HMAC), and what every other tool opens. Its key derivation is fixed by the format at 1,000 rounds of PBKDF2-SHA1, so a short password is guessed quickly: the option's documentation says so, and that names, sizes and times stay readable. ZipCrypto falls to a known-plaintext attack (Biham and Kocher, 1994) and authenticates nothing: old archives are opened with it, none is written. The password is an `aegis.SecretBytes`, erased once the keys are derived. |
+| tar features | Read: v7, ustar, pax (local and global headers; names, owner, size, times and `hdrcharset` on the `Entry`, `SCHILY.xattr.*` through `xattrs`, and every keyword through `records`), GNU (long names `L`, long links `K`, base-256 numbers, old sparse `S`), sparse files as pax 0.0, 0.1 and 1.0. Write: ustar, pax (the default) and GNU, sparse files as pax 1.0. | The read set is libarchive's and Go's. Of the sparse forms 1.0 is the one a reader that knows none still unpacks without losing a byte: its map leads the data. |
 | tar writer exactness | The caller sets every field the writer puts in a header: the pax header's own name, the ustar name left when the real name moves into pax, the checksum's spelling (`checksum`: GNU's, libarchive's and Go's `"%06o\0 "`, or git's `"%07o\0"`), the blocking factor (`blocking_factor`, 20 by default), uname and gname. | relic reproduces git's bytes exactly: git names its pax headers `<oid>.paxheader`, falls back to `<oid>.data`, and pads to 10,240-byte records. A writer deciding these alone would force relic to keep its own. |
 | zip writer exactness | The caller sets the version made by (`made_by`) and needed, the internal and external attributes, raw extra fields (local and central), the DOS time, and when ZIP64 is used (`zip64`: `auto`, `always`, `never`). The writer computes what the format defines (sizes, CRC, offsets, ZIP64 records) and checks what the caller sets. `store_if_larger` stores an in-memory body that compressing would not shrink. | git writes version needed 10 for deflated entries, version made by 0 or 0x0317, its 0x5455 field, and a ZIP64 local field for a stream past 2 GiB. |
-| 7z | Read only: the signature header, encoded headers, solid folders, several coders per folder and their bind pairs (a folder is the graph its binds make), empty streams and files, anti items, times and attributes, CRCs. Coders: copy, DEFLATE, Deflate64, zstd, LZMA, LZMA2, bzip2, Delta, the branch converters (x86, PowerPC, IA-64, ARM, ARM Thumb, SPARC, ARM64, RISC-V), BCJ2 (four streams into one), and 7z AES (SHA-256 key derivation, AES-256-CBC) with a password, its rounds bounded at 7-Zip's own 2^24. PPMd is `error.UnsupportedMethod`. Self-extracting 7z archives are not searched for. | No family user writes 7z. Without LZMA most real 7z files cannot be read (7-Zip and bsdtar encode the header with it). Entries of a solid folder share one decoder chain: read in order it decodes once, and an entry out of order decodes its folder again up to it, as libarchive does. The rounds' bound limits what one key costs, and the key derived last is kept until the archive is closed: folders of one salt and rounds, as 7-Zip writes them, derive it once. |
+| 7z | Read: the signature header, encoded headers, solid folders, several coders per folder and their bind pairs (a folder is the graph its binds make), empty streams and files, anti items, times and attributes, CRCs. Coders: copy, DEFLATE, Deflate64, zstd, LZMA, LZMA2, bzip2, Delta, the branch converters (x86, PowerPC, IA-64, ARM, ARM Thumb, SPARC, ARM64, RISC-V), BCJ2 (four streams into one), and 7z AES (SHA-256 key derivation, AES-256-CBC) with a password, its rounds bounded at 7-Zip's own 2^24. PPMd is `error.UnsupportedMethod`. Self-extracting 7z archives are not searched for. Written: below. | Without LZMA most real 7z files cannot be read (7-Zip and bsdtar encode the header with it). Entries of a solid folder share one decoder chain: read in order it decodes once, and an entry out of order decodes its folder again up to it, as libarchive does. The rounds' bound limits what one key costs, and the key derived last is kept until the archive is closed: folders of one salt and rounds, as 7-Zip writes them, derive it once. |
 | Names | Read as bytes, checked as text on request. A zip name is UTF-8 with bit 11, a matching 0x7075 field, or where it is well-formed UTF-8, as Info-ZIP and macOS write it without the bit; else code page 437 (APPNOTE 4.4.4) when an MS-DOS host wrote it, decoded through xenoglyph, and otherwise bytes of no named encoding. A pax `path` is UTF-8 unless `hdrcharset=BINARY`, which the writer says where a text is not. A 7z name is UTF-16LE. | One owner for text. |
 | Extraction | `extract(io, gpa, dir, source, options)`, one path for every format (below). | Extraction is where every rival's CVEs live, so it is hold's to get right once. |
 | Cancellation | `error.Canceled` checked once per entry, once per 1 MiB of contents copied, and once per 4,096 rounds of a 7z key. | The family's coarse-step rule. |
 | Errors | One named set per call: `Invalid` for a malformed archive, `Truncated` for one that ends inside an entry, `Corrupt` for a CRC, size or MAC that disagrees, `LimitExceeded` past a limit. `Diagnostic` gives the reason, with the entry, the byte offset or both. | |
+
+## The shapes above the formats
+
+**Walk.** Extraction, listing and choosing need the same thing of every format: the next
+entry, and its contents only if they are wanted. `Walk` is that, over any opened archive.
+`next` never opens an entry's contents, so a password that is missing, a method warp lacks or
+a decoder's window costs nothing for an entry that is passed over.
+
+**Opened by content.** `Any` reads the first 512 bytes (`detect`: magic numbers, and for tar
+the header's own checksum) and opens the archive it finds; where they are gzip, bzip2, xz, zstd
+or lz4 it decodes them and looks once more, for tar, ar or cpio inside. One wrapper is
+undone and no second one, and a zip or 7z inside a wrapper is refused: both need random
+access, and a nested archive is not opened unasked. The names of files play no part.
+`Options.decoded` bounds what the wrapper may give in all, since a listing decodes contents
+no other limit sees. After a tar's end the wrapper is read to its own end, so that its checksum
+is compared, up to `Limits.header` more bytes. A zip from a pipe is read by `zip.Stream`; a 7z
+from a pipe cannot be read.
+
+**Choosing, renaming, keeping.** `extractChosen` asks the caller's `choose` once for each entry: null
+passes it over, a name extracts it there. There is one road: the name returned passes
+`name.check` as one from the archive does, a symbolic link's target is checked from the place
+the link is made at, and a hard link follows its file to the new name, or is refused where
+the file was passed over. `Options.existing` says what an entry does to a name that was
+there before the extraction: replaces it, leaves it, or is refused. What was there is asked before
+the contents are opened, and asked again by the publish itself, which does not replace.
+
+**Packing.** `pack` walks a directory into any writer, its names sorted, so the same tree
+gives the same archive. It takes the same `choose`. Links are stored as links and never
+followed, a special file is refused or passed over and never opened, and a file whose length
+changes while it is read is an error: its header is already written. Owners are left out
+unless asked for, and one `mtime` for all may replace the files' own.
+
+**zip, in parallel.** An entry's compressed bytes depend on its contents and its header alone.
+`zip.Writer.addAll` therefore compresses entries each in a task of the caller's `Io` and writes
+them in the caller's order: the bytes are those of adding them in turn, however many tasks run,
+and none at all where the `Io` has no concurrency. What is in flight is held within `memory`.
+An entry that does not fit in it alone is compressed as it is written, in its turn; which
+entries those are depends on their sizes and `memory`, never on timing.
+
+**zip, appended to.** `zip.Append` writes a new file beside the old one: the old archive's
+bytes up to its central directory (a clone where the filesystem shares blocks), the new
+entries, then one directory of both, published by rename. Rewriting the end in place would
+save the copy and lose the archive when the machine stops between the first new byte and the
+last. An entry that takes an old one's name replaces it in the directory; the old bytes stay.
+
+**7z, written.** Files are packed together in solid folders of up to `solid` bytes, with
+LZMA2, LZMA, zstd, DEFLATE or no codec, and the header is compressed as 7-Zip's is. The
+signature header names where the header is, so it is written last: the output is a file that
+can be written at an offset, or memory. Not written: encryption, and the filters of
+executables.
+
+**ar and cpio.** ar is read with GNU's and BSD's long names and written as either; its symbol
+tables are entries of kind `other`. cpio is read as newc, its checksum form, odc and the old
+binary form in both byte orders, and written as newc or odc. A newc file with several names
+has its contents under the last of them: the reader holds the names before it, within
+`Limits.directory`, and gives them as hard links after the file they name.
+
+**Owners and attributes.** Both are off unless asked for. `owners = .ids` gives each file the
+archive's numbers, never its names, which another machine's table would read as someone
+else. The owner is set before the permissions, since a file is briefly the wrong user's
+otherwise with its set-user-ID bit on; `mode = .data` still drops that bit. `attributes =
+.user` sets only attributes that grant nothing: Linux's `user.` namespace, and on macOS all but
+`com.apple.`; capabilities, access lists and security labels are passed over.
+
+**Sparse files.** `tar.Writer` takes an entry's runs of data. Extraction leaves a sparse
+entry's holes as holes, and still counts them against `Options.total`: what the file claims to hold is what
+a later copy of it costs.
 
 ## Hostile input
 
@@ -73,8 +140,8 @@ The rules hold by default; turning one off takes an option whose name says it is
    `specials = .skip` passed over and counted; hold never makes one. Permissions follow
    Python's `data` filter (PEP 706, `mode = .data`): a file gets `(mode | 0o600) & 0o755`, a
    directory `(mode | 0o700) & 0o755`, so no set-user-ID, set-group-ID or sticky bit and no
-   write for group or others; `mode = .exact_unsafe` keeps the archive's bits. Ownership is
-   never changed. `times` sets each file's and directory's modification time to the archive's.
+   write for group or others; `mode = .exact_unsafe` keeps the archive's bits. Ownership and
+   extended attributes are left alone unless asked for (above). `times` sets each file's and directory's modification time to the archive's.
 6. **Durability.** Each file is written to a temp and published by rename, made durable
    `batch_len` (32) at a time in one airlock `Batch` at the caller's `level` (`.none` by
    default, as every rival): a file sync each, one barrier, the renames in order, each
@@ -93,7 +160,7 @@ The rules hold by default; turning one off takes an option whose name says it is
 
 ## Edges
 
-hold uses warp (codecs, CRC-32), airlock (extraction), xenoglyph (name text) and aegis
+hold uses warp (codecs, CRC-32), airlock (extraction, appending), xenoglyph (name text) and aegis
 (units, secrets, assertions). Its tests and benchmarks use shakedown, and its gate
 preflight. It is for the family's packages that read or write archives; the writers'
 exactness options exist so relic's `git archive` output can be written through it byte for
@@ -120,7 +187,7 @@ byte.
 |---|---|---|
 | libarchive | The breadth leader in C: tar (every dialect), zip, 7z, cpio, ar, ISO 9660 and more; extraction guards (`ARCHIVE_EXTRACT_SECURE_*`) off by default in the library. | The rival on the same inputs, for formats and speed. Its guards are the model, and hold has them on by default. |
 | Go `archive/zip`, `archive/tar` | Clean streaming APIs; zip through the central directory only, no encryption; insecure names an error only under `GODEBUG`. | API model (raw entries). hold refuses insecure names by default. |
-| Rust `zip`, `tar` | zip both ways with AES and ZipCrypto both ways; tar both ways with path checks on unpack. | hold reads AES only. |
+| Rust `zip`, `tar` | zip both ways with AES and ZipCrypto both ways; tar both ways with path checks on unpack. | hold reads ZipCrypto and does not write it. |
 | Apache Commons Compress | Java: tar, zip, 7z both ways (AES, PPMd, filters), ar, cpio and more. | 7z reading scope. |
 | Zig std `std.tar`, `std.zip` | tar read, a pax-lite writer and extract; zip read and extract only (stored and DEFLATE). | What a Zig user has without hold. |
 | Info-ZIP, GNU tar, 7-Zip | The reference tools. | Interop: their output is read, and hold's passes theirs. |
