@@ -28,7 +28,7 @@ const Contents = struct {
     }
 };
 
-const count = 40;
+const count = 24;
 
 fn headerOf(i: usize, name: *[16]u8) !hold.zip.Writer.Header {
     return .{

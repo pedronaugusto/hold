@@ -62,7 +62,8 @@ pub const BeginError = error{
 pub const ContentsError = Exact.Error;
 pub const EndError = Exact.EndError;
 
-/// `buffer` stages the contents; any length works.
+/// `buffer` stages the contents. Writes take any length, none included; a
+/// `std.Io.Reader` streamed into the contents' writer needs one to stream into.
 pub fn init(output: *Io.Writer, buffer: []u8, options: Options) Writer {
     return .{ .output = output, .options = options, .body = .init(output, buffer) };
 }

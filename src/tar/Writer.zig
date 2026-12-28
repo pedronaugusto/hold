@@ -97,7 +97,8 @@ pub const EndError = Exact.EndError;
 
 pub const FinishError = EndError || error{EntryOpen};
 
-/// `buffer` stages the contents; any length works.
+/// `buffer` stages the contents. Writes take any length, none included; a
+/// `std.Io.Reader` streamed into the contents' writer needs one to stream into.
 pub fn init(output: *Io.Writer, buffer: []u8, options: Options) Writer {
     aegis.assert.invariant(options.blocking_factor != 0, "a blocking factor of zero blocks is a mistake");
     return .{ .output = output, .options = options, .body = .init(output, buffer) };

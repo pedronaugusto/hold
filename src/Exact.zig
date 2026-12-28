@@ -28,7 +28,8 @@ pub const EndError = error{
     WriteFailed,
 };
 
-/// `buffer` stages the contents; any length works.
+/// `buffer` stages the contents. Writes take any length, none included; a
+/// `std.Io.Reader` streamed into the contents' writer needs one to stream into.
 pub fn init(output: *Io.Writer, buffer: []u8) Exact {
     return .{ .interface = .{ .vtable = &vtable, .buffer = buffer }, .output = output };
 }

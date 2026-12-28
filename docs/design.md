@@ -56,7 +56,7 @@ renamed to their names, and a hard link made, by calls that fail where the name 
 
 **Packing.** `pack` walks a directory into any writer, its names sorted, so the same tree
 gives the same archive. It takes the same `choose`. Links are stored as links and never
-followed, a special file is refused or passed over and never opened, and a file whose length
+followed, a special file is refused or passed over and not opened, and a file whose length
 changes while it is read is an error: its header is already written. Owners are left out
 unless asked for, and one `mtime` for all may replace the files' own.
 
