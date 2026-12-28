@@ -147,7 +147,9 @@ pub const Summary = struct {
     /// Entries passed over: specials under `.skip`, anti items, and those
     /// the caller did not choose.
     skipped: u64 = 0,
-    /// Entries whose name was there and stays, under `Existing.keep`.
+    /// Entries whose name was there and stays, under `Existing.keep`. A file
+    /// written before another process took its name is not put in its place,
+    /// and counts in `files`.
     kept: u64 = 0,
     /// Extended attributes passed over, under `Attributes.user`.
     attributes_skipped: u64 = 0,

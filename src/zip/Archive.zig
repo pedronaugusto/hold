@@ -168,7 +168,10 @@ pub fn find(a: *const Archive, name: []const u8) ?Record {
 pub const ContentsOptions = struct {
     /// The password of an entry encrypted with WinZip AES or ZipCrypto. What
     /// ZipCrypto held was never well protected, and nothing says it is as it
-    /// was written: its CRC-32 is anyone's to set.
+    /// was written: its CRC-32 is anyone's to set. AES contents are
+    /// authenticated as a whole, at their end: until the reader has given
+    /// `error.EndOfStream`, what it gave is what whoever changed the archive
+    /// may have made of it.
     password: ?*const aegis.SecretBytes = null,
 };
 
@@ -204,8 +207,9 @@ pub const Contents = struct {
     checked: Checked,
 
     /// The entry's bytes: exactly its size, its CRC-32 and any AES MAC
-    /// checked at the end. An `error.ReadFailed` is the archive's input
-    /// or, when `err()` names one, the entry itself.
+    /// checked at the end, so nothing given before `error.EndOfStream` is
+    /// known to be right. An `error.ReadFailed` is the archive's input or,
+    /// when `err()` names one, the entry itself.
     pub fn reader(c: *Contents) *Io.Reader {
         return &c.checked.interface;
     }

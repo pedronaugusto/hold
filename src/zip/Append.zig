@@ -59,6 +59,8 @@ pub fn open(a: *Append, io: Io, gpa: Allocator, dir: Io.Dir, sub_path: []const u
     a.options = options;
     a.archive = try .open(gpa, .{ .file = &reader }, .{ .limits = options.limits, .diagnostic = options.diagnostic });
     errdefer a.archive.deinit();
+    // The old file is closed when this returns, and only its directory read.
+    a.archive.source = .{ .memory = "" };
     const directory = a.archive.directoryStart();
     a.pending = try airlock.create(io, dir, sub_path, .{});
     errdefer a.pending.discard(io);

@@ -19,8 +19,9 @@ pub const Options = struct {
     /// its level (LZMA's and xz's 6 is some 90 MiB for contents past 8 MiB). An
     /// entry this does not hold by itself is compressed as it is written,
     /// when the ones before it are: in the memory of one encoder, its sizes
-    /// in a data descriptor after it. Which entries those are depends on
-    /// this number and never on timing.
+    /// in a data descriptor after it and `Header.store_if_larger` not
+    /// looked at. Which entries those are depends on this number and never on
+    /// timing.
     memory: Limits.Bytes = .literal("256MiB"),
 };
 
@@ -63,8 +64,7 @@ pub fn init(writer: *Writer, io: Io, options: Options) Parallel {
 pub fn deinit(p: *Parallel) void {
     while (p.queue.popFirst()) |node| {
         const slot: *Slot = @fieldParentPtr("node", node);
-        // The entry is not written: neither what it came to nor why it could
-        // not is anyone's.
+        // glint-ignore: Z026 -- the entry is not written: neither what it came to nor why it could not is anyone's
         if (slot.future.cancel(p.io)) |_| {} else |_| {}
         p.release(slot);
     }
@@ -73,8 +73,9 @@ pub fn deinit(p: *Parallel) void {
 }
 
 /// An entry whose contents are in memory. `bytes` is borrowed until the entry
-/// is written, at the latest by `drain`; the header is copied, but for the
-/// password it may point to.
+/// is written, at the latest by `drain`, and is the caller's to count: it is
+/// no part of `Options.memory`. The header is copied, but for the password it
+/// may point to.
 pub fn add(p: *Parallel, h: Writer.Header, bytes: []const u8) Error!void {
     aegis.assert.invariant(p.filling == null, "zip.Parallel.add: the entry `room` was made for is not started");
     const link = h.entry.kind == .symlink and bytes.len == 0;
