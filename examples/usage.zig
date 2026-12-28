@@ -26,6 +26,16 @@ pub fn main(init: std.process.Init) !void {
     // --- README:usage ---
     // Compiled with the rest and not run: it writes files.
     _ = &extractProject;
+    _ = &packProject;
+}
+
+fn packProject(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir, output: *std.Io.Writer) !void {
+    // --- README:pack ---
+    var zw: hold.zip.Writer = .init(gpa, output, .{});
+    defer zw.deinit();
+    _ = try hold.pack(io, gpa, dir, .{ .zip = &zw }, .{ .prefix = "project-1.2/" });
+    try zw.finish("");
+    // --- README:pack ---
 }
 
 fn extractProject(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir, file: *std.Io.File.Reader) !hold.Extract.Summary {

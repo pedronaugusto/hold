@@ -1,0 +1,407 @@
+//! A directory's tree written into an archive, for every format hold
+//! writes. Names go in sorted, so the same tree makes the same archive;
+//! links are written as links and never followed; and no name goes in that
+//! an extraction would refuse.
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const builtin = @import("builtin");
+const airlock = @import("airlock");
+const Entry = @import("Entry.zig");
+const Diagnostic = @import("Diagnostic.zig");
+const name_ = @import("name.zig");
+const TarWriter = @import("tar/Writer.zig");
+const ZipWriter = @import("zip/Writer.zig");
+
+/// The archive written into. It stays open: other entries may go before
+/// and after the tree, and the caller finishes it.
+pub const Sink = union(enum) {
+    tar: *TarWriter,
+    zip: *ZipWriter,
+};
+
+pub const Options = struct {
+    /// What every name starts with: `project-1.2/`. It makes no entry of its
+    /// own.
+    prefix: []const u8 = "",
+    symlinks: Symlinks = .store,
+    specials: Specials = .refuse,
+    mode: Mode = .exact,
+    /// Write each file's owner and group, by number. Off, the archive says
+    /// nothing of whose files these were.
+    owners: bool = false,
+    times: Times = .file,
+    /// zip only: how files are compressed, and warp's level for it. Stored
+    /// files are read back through the zip's directory and not forward, as
+    /// theirs is the one contents a forward reader finds no end to.
+    method: ZipWriter.Method = .deflate,
+    level: ?i32 = null,
+    /// A file passed over wherever it is met: the archive itself, when it is
+    /// being written inside the tree.
+    except: ?airlock.FileId = null,
+    /// Told the entry at fault, counted from zero over those written.
+    diagnostic: ?*Diagnostic = null,
+};
+
+pub const Symlinks = enum {
+    /// Written with the target they have, wherever it points: what may be
+    /// made of it is the extraction's to say.
+    store,
+    skip,
+    /// A symbolic link is `error.Special`.
+    refuse,
+};
+
+pub const Specials = enum {
+    /// A device, a FIFO, a socket or anything else that is no file is
+    /// `error.Special`. None is ever opened.
+    refuse,
+    skip,
+};
+
+pub const Mode = enum {
+    /// The permission bits a file has.
+    exact,
+    /// 0o755 for a directory and for a file its owner may run, 0o644 for any
+    /// other: the same whatever the umask they were made under.
+    plain,
+};
+
+pub const Times = union(enum) {
+    /// Each file's own modification time.
+    file,
+    /// This one for all, so that two packings of the same contents are the
+    /// same bytes.
+    fixed: Io.Timestamp,
+};
+
+/// What a packing wrote.
+pub const Summary = struct {
+    files: u64 = 0,
+    directories: u64 = 0,
+    links: u64 = 0,
+    /// What was passed over: not chosen, `except`, or skipped by its kind.
+    skipped: u64 = 0,
+    bytes: u64 = 0,
+};
+
+pub const Error = error{
+    /// A name an extraction would refuse (`name.check`), the prefix
+    /// included: one with a backslash, or past `name.max_len`.
+    UnsafeName,
+    /// A special file, or a symbolic link, where they are refused; or a file
+    /// that became one between being listed and being opened.
+    Special,
+    /// A file was longer or shorter than its entry says by the time it was
+    /// read. The archive has a header for what it was, and is lost.
+    FileChanged,
+    OutOfMemory,
+} || Io.Dir.OpenError || Io.Dir.Iterator.Error || Io.Dir.StatFileError || Io.Dir.ReadLinkError || Io.File.OpenError || Io.File.Reader.Error || airlock.StatError ||
+    TarWriter.BeginError || TarWriter.EndError || ZipWriter.BeginError || ZipWriter.EndError;
+
+/// Writes everything under `dir`, opened to be iterated, into `sink`. The
+/// directory itself makes no entry. In a tar, a file met under a second name
+/// is a hard link to the first; the other formats hold it twice.
+pub fn pack(io: Io, gpa: Allocator, dir: Io.Dir, sink: Sink, options: Options) Error!Summary {
+    return packChosen(io, gpa, dir, sink, options, Every{});
+}
+
+/// `pack` of what `chooser` chooses, each under the name it gives, by the
+/// protocol of `hold.extractChosen`: the entry's name is its path under
+/// `dir`, a directory's ending in `/`, before `Options.prefix`. A directory
+/// passed over is not entered.
+pub fn packChosen(io: Io, gpa: Allocator, dir: Io.Dir, sink: Sink, options: Options, chooser: anytype) Error!Summary {
+    const buffers = try gpa.create(Buffers);
+    defer gpa.destroy(buffers);
+    var p: Packer = .{ .io = io, .gpa = gpa, .sink = sink, .options = options, .buffers = buffers, .names = .init(gpa) };
+    defer p.deinit();
+    try p.enter(dir, 0, false);
+    while (p.stack.items.len != 0) {
+        const top = &p.stack.items[p.stack.items.len - 1];
+        if (top.next == top.names.len) {
+            p.leave();
+            continue;
+        }
+        try io.checkCancel();
+        const base = top.names[top.next];
+        top.next += 1;
+        p.path.shrinkRetainingCapacity(top.path_len);
+        try p.path.appendSlice(gpa, base);
+        const found = try p.describe(top.dir, base) orelse {
+            p.summary.skipped += 1;
+            continue;
+        };
+        var buffer: [name_.max_len]u8 = undefined;
+        const chosen = chooser.choose(found.entry, &buffer) orelse {
+            p.summary.skipped += 1;
+            continue;
+        };
+        try p.write(top.dir, base, found, chosen);
+        p.at += 1;
+    }
+    return p.summary;
+}
+
+/// Every file under its own name.
+const Every = struct {
+    fn choose(_: Every, entry: Entry, _: *[name_.max_len]u8) ?[]const u8 {
+        return entry.name;
+    }
+};
+
+const Buffers = struct {
+    contents: [64 * 1024]u8,
+    link: [Io.Dir.max_path_bytes]u8,
+    raw: [name_.max_len]u8,
+    /// A checked name, and the `/` a directory's ends in.
+    checked: [name_.max_len + 1]u8,
+};
+
+/// A directory being written: its names in order, and the next of them.
+const Frame = struct {
+    dir: Io.Dir,
+    /// Opened here, and so closed here: not the caller's own.
+    ours: bool,
+    arena: std.heap.ArenaAllocator.State,
+    names: []const []const u8,
+    next: usize = 0,
+    /// The directory's own path, its `/` included.
+    path_len: usize,
+};
+
+const Found = struct { entry: Entry, stat: Io.File.Stat };
+
+const Packer = struct {
+    io: Io,
+    gpa: Allocator,
+    sink: Sink,
+    options: Options,
+    buffers: *Buffers,
+    stack: std.ArrayList(Frame) = .empty,
+    path: std.ArrayList(u8) = .empty,
+    /// The files with more than one name, by the name each went in under.
+    written: std.AutoHashMapUnmanaged(airlock.FileId, []const u8) = .empty,
+    names: std.heap.ArenaAllocator,
+    /// The entry at hand, counted from zero.
+    at: u64 = 0,
+    summary: Summary = .{},
+
+    fn deinit(p: *Packer) void {
+        while (p.stack.items.len != 0) p.leave();
+        p.stack.deinit(p.gpa);
+        p.path.deinit(p.gpa);
+        p.written.deinit(p.gpa);
+        p.names.deinit();
+    }
+
+    fn fail(p: *Packer, reason: Diagnostic.Reason, e: anytype) @TypeOf(e) {
+        Diagnostic.set(p.options.diagnostic, p.at, 0, reason);
+        return e;
+    }
+
+    /// Lists `dir`, whose path is `path`'s first `path_len` bytes, and puts
+    /// it on the stack, which closes it where it is `ours`.
+    fn enter(p: *Packer, dir: Io.Dir, path_len: usize, ours: bool) Error!void {
+        var arena: std.heap.ArenaAllocator = .init(p.gpa);
+        errdefer arena.deinit();
+        var names: std.ArrayList([]const u8) = .empty;
+        var it = dir.iterate();
+        while (try it.next(p.io)) |entry| try names.append(arena.allocator(), try arena.allocator().dupe(u8, entry.name));
+        std.mem.sortUnstable([]const u8, names.items, {}, before);
+        try p.stack.append(p.gpa, .{ .dir = dir, .ours = ours, .arena = arena.state, .names = names.items, .path_len = path_len });
+    }
+
+    /// Byte order, whatever the locale: the order is part of the archive.
+    fn before(_: void, a: []const u8, b: []const u8) bool {
+        return std.mem.lessThan(u8, a, b);
+    }
+
+    fn leave(p: *Packer) void {
+        var frame = p.stack.pop().?;
+        if (frame.ours) frame.dir.close(p.io);
+        frame.arena.promote(p.gpa).deinit();
+    }
+
+    /// The entry `base` of `dir` makes, named by `path`; null for one that is
+    /// skipped. A link is asked about and not what it points at.
+    fn describe(p: *Packer, dir: Io.Dir, base: []const u8) Error!?Found {
+        const stat = try dir.statFile(p.io, base, .{ .follow_symlinks = false });
+        const kind: Entry.Kind = switch (stat.kind) {
+            .file => .file,
+            .directory => .directory,
+            .sym_link => switch (p.options.symlinks) {
+                .store => .symlink,
+                .skip => return null,
+                .refuse => return p.fail(.special, error.Special),
+            },
+            else => switch (p.options.specials) {
+                .skip => return null,
+                .refuse => return p.fail(.special, error.Special),
+            },
+        };
+        if (kind == .file) if (p.options.except) |except| {
+            if (except.eql(try airlock.FileId.ofPath(p.io, dir, base, .{ .follow_symlinks = false }))) return null;
+        };
+        if (kind == .directory) try p.path.append(p.gpa, '/');
+        var e: Entry = .{
+            .kind = kind,
+            .name = p.path.items,
+            .size = if (kind == .file) stat.size else 0,
+            .mode = p.modeOf(kind, stat.permissions),
+            .mtime = switch (p.options.times) {
+                .file => stat.mtime,
+                .fixed => |t| t,
+            },
+        };
+        if (kind == .symlink) {
+            const target = p.buffers.link[0..try dir.readLink(p.io, base, &p.buffers.link)];
+            // Windows keeps its own separator in a link; an archive has one.
+            if (builtin.target.os.tag == .windows) std.mem.replaceScalar(u8, target, '\\', '/');
+            e.link = target;
+        }
+        if (p.options.owners and builtin.target.os.tag != .windows) {
+            const owner = try airlock.stat(p.io, dir, base, .{ .follow_symlinks = false });
+            e.uid = owner.uid;
+            e.gid = owner.gid;
+        }
+        return .{ .entry = e, .stat = stat };
+    }
+
+    fn modeOf(p: *const Packer, kind: Entry.Kind, permissions: Io.File.Permissions) ?u32 {
+        if (!@hasDecl(Io.File.Permissions, "toMode")) return null;
+        if (kind == .symlink) return null;
+        const mode: u32 = @intCast(permissions.toMode() & 0o7777);
+        return switch (p.options.mode) {
+            .exact => mode,
+            .plain => if (kind == .directory or mode & 0o100 != 0) 0o755 else 0o644,
+        };
+    }
+
+    /// Writes what was found under `chosen`, and enters a directory.
+    fn write(p: *Packer, dir: Io.Dir, base: []const u8, found: Found, chosen: []const u8) Error!void {
+        var e = found.entry;
+        const name = try p.nameOf(chosen, e.kind);
+        e.name = name orelse "";
+        switch (e.kind) {
+            .directory => {
+                if (name != null) {
+                    try p.add(e, null);
+                    p.summary.directories += 1;
+                }
+                const below = try dir.openDir(p.io, base, .{ .iterate = true, .follow_symlinks = false });
+                errdefer below.close(p.io);
+                try p.enter(below, p.path.items.len, true);
+            },
+            .symlink => {
+                if (name == null) return p.fail(.unsafe_name, error.UnsafeName);
+                try p.add(e, null);
+                p.summary.links += 1;
+            },
+            else => {
+                if (name == null) return p.fail(.unsafe_name, error.UnsafeName);
+                if (try p.linked(dir, base, found.stat, &e)) {
+                    try p.add(e, null);
+                    p.summary.links += 1;
+                    return;
+                }
+                try p.file(dir, base, e);
+            },
+        }
+    }
+
+    /// The prefix and `chosen`, checked as an extraction checks a name: null
+    /// where that is the root of the archive itself.
+    fn nameOf(p: *Packer, chosen: []const u8, kind: Entry.Kind) Error!?[]const u8 {
+        const prefix = p.options.prefix;
+        const raw = &p.buffers.raw;
+        if (prefix.len > raw.len or chosen.len > raw.len - prefix.len) return p.fail(.unsafe_name, error.UnsafeName);
+        @memcpy(raw[0..prefix.len], prefix);
+        @memcpy(raw[prefix.len..][0..chosen.len], chosen);
+        const buffer = &p.buffers.checked;
+        const checked = (name_.check(raw[0 .. prefix.len + chosen.len], buffer[0..name_.max_len]) catch return p.fail(.unsafe_name, error.UnsafeName)) orelse return null;
+        if (kind != .directory) return checked;
+        buffer[checked.len] = '/';
+        return buffer[0 .. checked.len + 1];
+    }
+
+    /// In a tar, whether the file went in under another name already: then
+    /// `e` is a hard link to that. A file with one name costs no lookup.
+    fn linked(p: *Packer, dir: Io.Dir, base: []const u8, stat: Io.File.Stat, e: *Entry) Error!bool {
+        if (p.sink != .tar or stat.nlink < 2) return false;
+        const id = try airlock.FileId.ofPath(p.io, dir, base, .{ .follow_symlinks = false });
+        const slot = try p.written.getOrPut(p.gpa, id);
+        if (!slot.found_existing) {
+            errdefer p.written.removeByPtr(slot.key_ptr);
+            slot.value_ptr.* = try p.names.allocator().dupe(u8, e.name);
+            return false;
+        }
+        e.kind = .hardlink;
+        e.link = slot.value_ptr.*;
+        e.size = 0;
+        return true;
+    }
+
+    /// The file `base` with its contents: opened without following a link,
+    /// and its length asked of what was opened.
+    fn file(p: *Packer, dir: Io.Dir, base: []const u8, entry: Entry) Error!void {
+        const f = dir.openFile(p.io, base, .{ .follow_symlinks = false }) catch |err| switch (err) {
+            error.SymLinkLoop => return p.fail(.special, error.Special),
+            else => return err,
+        };
+        defer f.close(p.io);
+        const stat = try f.stat(p.io);
+        if (stat.kind != .file) return p.fail(.special, error.Special);
+        var e = entry;
+        e.size = stat.size;
+        var reader = f.reader(p.io, &p.buffers.contents);
+        try p.add(e, &reader);
+        p.summary.files += 1;
+        p.summary.bytes += e.size;
+    }
+
+    /// One entry into the archive, its contents from `contents`.
+    fn add(p: *Packer, e: Entry, contents: ?*Io.File.Reader) Error!void {
+        switch (p.sink) {
+            .tar => |w| {
+                try w.begin(.{ .entry = e });
+                if (contents) |r| try p.copy(r, w.contents(), e.size);
+                try w.end();
+            },
+            .zip => |w| {
+                const r = contents orelse return w.add(.{ .entry = e }, "");
+                if (e.size == 0) {
+                    // Its sizes in its header, as a forward reader needs a
+                    // stored entry's: nothing is copied, only the end seen.
+                    var nowhere: Io.Writer = .failing;
+                    try p.copy(r, &nowhere, 0);
+                    return w.add(.{ .entry = e }, "");
+                }
+                const out = try w.begin(.{ .entry = e, .size = e.size, .level = p.options.level, .method = p.options.method });
+                try p.copy(r, out, e.size);
+                try w.end();
+            },
+        }
+    }
+
+    /// Exactly `size` bytes, and the file's end after them.
+    fn copy(p: *Packer, r: *Io.File.Reader, w: *Io.Writer, size: u64) Error!void {
+        var left = size;
+        var since: usize = 0;
+        while (true) {
+            const bytes = r.interface.peekGreedy(1) catch |err| switch (err) {
+                error.EndOfStream => if (left == 0) return else return p.fail(.size_mismatch, error.FileChanged),
+                error.ReadFailed => return r.err orelse error.Unexpected,
+            };
+            if (bytes.len > left) return p.fail(.size_mismatch, error.FileChanged);
+            try w.writeAll(bytes);
+            r.interface.toss(bytes.len);
+            left -= bytes.len;
+            since += bytes.len;
+            // A coarse step: one cancel check a MiB.
+            if (since >= 1 << 20) {
+                try p.io.checkCancel();
+                since = 0;
+            }
+        }
+    }
+};

@@ -74,6 +74,20 @@ const summary = try hold.extractChosen(io, gpa, dir, .{ .any = &archive }, .{ .e
 ```
 <!-- END GENERATED -->
 
+`hold.pack` is the other way: a directory, opened to be iterated, into a tar or
+zip. `hold.packChosen` asks for each file as `extractChosen` does.
+
+<!-- BEGIN GENERATED zig build docs -- pack -->
+```zig
+const hold = @import("hold");
+
+var zw: hold.zip.Writer = .init(gpa, output, .{});
+defer zw.deinit();
+_ = try hold.pack(io, gpa, dir, .{ .zip = &zw }, .{ .prefix = "project-1.2/" });
+try zw.finish("");
+```
+<!-- END GENERATED -->
+
 `hold.Walk` gives an opened archive's entries one at a time, whatever its
 format, and opens an entry's contents only when asked.
 
@@ -114,6 +128,9 @@ hostile-input rules.
   rename, or in place at `level = .none` (the fast mode, where a crash may
   leave part of a file under its name). Entries can be chosen and renamed,
   and names already in the directory replaced, kept or refused.
+- **Packing**: `hold.pack` writes a directory into any archive hold writes, its
+  names sorted, links kept as links, special files refused. With one time for
+  all and plain modes, the same contents make the same bytes.
 
 ## Built with
 

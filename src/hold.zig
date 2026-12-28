@@ -25,5 +25,11 @@ pub const Walk = @import("Walk.zig");
 pub const extract = @import("extract.zig").extract;
 /// Extraction of the entries a caller chooses, under the names it gives.
 pub const extractChosen = @import("extract.zig").extractChosen;
+/// A directory's tree written into an archive.
+pub const pack = Pack.pack;
+/// The same for the files a caller chooses, under the names it gives.
+pub const packChosen = Pack.packChosen;
+/// Packing's options, the archives it writes into, errors and summary.
+pub const Pack = @import("pack.zig");
 /// Extraction's options, sources, errors and summary.
 pub const Extract = @import("extract.zig");

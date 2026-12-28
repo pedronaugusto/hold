@@ -22,6 +22,10 @@ follow [Semantic Versioning](https://semver.org/).
   bytes, and a tar inside gzip, bzip2, xz, zstd or lz4 is decoded on the way, to no more than `Options.decoded` bytes.
   `Walk` and `extract` take it as they take any other archive.
 
+- `pack` writes a directory's tree into a tar or a zip: names sorted, links as links, special files refused or passed
+  over, one time and plain modes where the same contents must make the same bytes. `packChosen` asks the caller for each
+  file as `extractChosen` does.
+
 ### Changed
 
 - An entry whose name is refused is refused before its contents are opened: `error.UnsafeName` where the same entry
