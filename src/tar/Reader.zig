@@ -26,9 +26,7 @@ pub const Options = struct {
     diagnostic: ?*Diagnostic = null,
 };
 
-/// A run of a sparse file's data: `len` bytes stored for the file's bytes
-/// from `offset`; the bytes between runs are zeros.
-pub const Segment = struct { offset: u64, len: u64 };
+pub const Segment = header.Segment;
 
 /// How the current entry was written.
 pub const Format = enum { v7, ustar, pax, gnu };

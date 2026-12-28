@@ -229,6 +229,15 @@ pub fn xattrs(w: *const Walk) ?TarReader.Xattrs {
     };
 }
 
+/// The runs of data of the entry `next` gave, where it is a sparse file: a
+/// tar's alone. Empty for one stored whole.
+pub fn segments(w: *const Walk) []const TarReader.Segment {
+    return switch (w.archive) {
+        .tar => |r| r.segments(),
+        .zip, .zip_stream, .sevenz => &.{},
+    };
+}
+
 /// What a contents reader of any format fails with.
 const Failure = TarReader.ContentsError || ZipStream.ContentsError || ZipArchive.Contents.Error || SevenzArchive.Error;
 

@@ -9,7 +9,8 @@ follow [Semantic Versioning](https://semver.org/).
 ### Breaking
 
 - `Extract.FsError`, and so `Extract.Error`, has the errors of setting owners, permissions and attributes: those of
-  `std.Io.Dir.setFileOwner` and `std.Io.File.setPermissions`, `AttributesUnsupported` and `AttributeTooLarge`.
+  `std.Io.Dir.setFileOwner` and `std.Io.File.setPermissions`, `AttributesUnsupported` and `AttributeTooLarge`; and those of
+  `std.Io.File.setLength` and seeking, for sparse files.
 - `Extract.Source` has a member `any`: a `switch` over it needs the arm.
 - `zip.Writer.BeginError` has `EntropyUnavailable` and `Canceled`, from an encrypted entry's salt: `zip.Writer.begin`,
   `zip.Writer.beginRaw` and `zip.Writer.add` return them.
@@ -25,6 +26,10 @@ follow [Semantic Versioning](https://semver.org/).
 - `Extract.Options.owners` gives files the archive's user and group, by number, before their permissions are set.
   `Extract.Options.attributes` sets a tar's extended attributes that are data (`user.` on Linux), and counts the others
   in `Extract.Summary.attributes_skipped`. Both are off by default. `Walk.xattrs` gives an entry's.
+- `tar.Writer.Header.sparse` writes a file with holes as its runs of data, in GNU's pax format 1.0. Extraction leaves a
+  sparse entry's holes as holes, where it wrote their zeros, and counts them against `Extract.Options.total` as before.
+  `Pack.Options.sparse` packs files so, where the filesystem says where their holes are. `Walk.segments` gives an
+  entry's runs.
 - `Walk`: an opened archive's entries one at a time, whatever its format, each one's contents opened only when asked
   for.
 

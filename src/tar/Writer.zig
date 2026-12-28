@@ -52,7 +52,15 @@ pub const Header = struct {
     /// pax only: put the times in records whenever they have a fraction of
     /// a second, not only when the header cannot hold their seconds.
     exact_times: bool = false,
+    /// pax only: the runs of data of a file with holes, in order and apart.
+    /// `entry.size` is then the size of the file, holes and all, and its
+    /// contents are the runs' bytes alone, one after another. It is written as
+    /// GNU's pax format 1.0, the runs listed before the data, so a reader that
+    /// knows no sparse files unpacks the list and the data and loses nothing.
+    sparse: ?[]const Segment = null,
 };
+
+pub const Segment = header.Segment;
 
 /// Private: the archive.
 output: *Io.Writer,
@@ -82,8 +90,9 @@ pub const BeginError = error{
     /// dialect's range: a name or link with a NUL, a device number past
     /// what a header holds, an `other` entry; or contents on a hard link
     /// outside pax, whose readers alone look for them. Or the entry is a file
-    /// whose name ends in `/`, which readers take for a directory. Nothing was
-    /// written.
+    /// whose name ends in `/`, which readers take for a directory; or its
+    /// `sparse` runs are out of order, touch the same byte, go past its size,
+    /// or are of what is no file. Nothing was written.
     Unrepresentable,
     WriteFailed,
 };
@@ -107,7 +116,8 @@ pub fn init(output: *Io.Writer, buffer: []u8, options: Options) Writer {
 
 /// Writes the entry's header (and any pax or GNU headers before it); the
 /// contents follow through `contents()`, exactly `entry.size` bytes of
-/// them for a file or a hard link that carries data.
+/// them for a file or a hard link that carries data, or the bytes of its
+/// `sparse` runs.
 pub fn begin(w: *Writer, h: Header) BeginError!void {
     if (w.open) return error.EntryOpen;
     aegis.assert.invariant(!w.finished, "no entry begins after finish");
@@ -116,13 +126,16 @@ pub fn begin(w: *Writer, h: Header) BeginError!void {
     // Every reader takes one for a directory, and its contents for the next header.
     if (e.kind == .file and std.mem.endsWith(u8, e.name, "/")) return error.Unrepresentable;
     if (std.mem.findScalar(u8, e.name, 0) != null or std.mem.findScalar(u8, e.link, 0) != null) return error.Unrepresentable;
-    const size: u64 = switch (e.kind) {
+    const map: ?Map = if (h.sparse) |runs| try Map.of(w.options.format, e, runs) else null;
+    const data: u64 = if (map) |m| m.data else switch (e.kind) {
         .file, .hardlink => e.size,
         else => 0,
     };
+    const size = if (map) |m| std.math.add(u64, m.len + padding(m.len), data) catch return error.Unrepresentable else data;
     // Drafted whole before any of it is written.
     var d: Draft = .{ .format = w.options.format };
     d.charset(e);
+    if (map != null) d.sparse(e);
     try w.draftNames(&d, h);
     try d.numbers(e, size);
     try d.times(h);
@@ -150,16 +163,78 @@ pub fn begin(w: *Writer, h: Header) BeginError!void {
     if (extended) try w.paxHeader('x', d.records[0..d.n], h.records, h);
     header.putChecksum(&d.b, w.options.checksum);
     try w.raw(&d.b);
-    w.left = size;
-    w.pad = padding(size);
+    if (map) |m| try w.sparseMap(m);
+    w.left = data;
+    w.pad = padding(data);
     w.open = true;
+}
+
+/// A sparse file's runs, checked, and the bytes they come to. The list is
+/// decimal lines: how many runs, then each one's offset and length ("Storing
+/// Sparse Files" in GNU tar's manual).
+const Map = struct {
+    runs: []const Segment,
+    /// The file's size, holes and all.
+    end: u64,
+    /// The file ends in a hole. An empty run at its end says so, as GNU tar
+    /// writes one: a reader that only follows the runs then finds the end.
+    tail: bool,
+    /// The list's bytes, before its padding.
+    len: u64,
+    /// The runs' bytes.
+    data: u64,
+
+    fn of(format: Format, e: Entry, runs: []const Segment) BeginError!Map {
+        if (format != .pax or e.kind != .file) return error.Unrepresentable;
+        var m: Map = .{ .runs = runs, .end = e.size, .tail = false, .len = 0, .data = 0 };
+        var at: u64 = 0;
+        for (runs) |run| {
+            if (run.offset < at or run.offset > e.size or run.len > e.size - run.offset) return error.Unrepresentable;
+            at = run.offset + run.len;
+            m.data += run.len;
+            m.len += lineLen(run.offset) + lineLen(run.len);
+        }
+        m.tail = at < e.size;
+        if (m.tail) m.len += lineLen(e.size) + lineLen(0);
+        m.len += lineLen(m.count());
+        return m;
+    }
+
+    fn count(m: Map) u64 {
+        return @as(u64, m.runs.len) + @intFromBool(m.tail);
+    }
+
+    fn lineLen(n: u64) u64 {
+        const digits: u64 = if (n == 0) 1 else @as(u64, std.math.log10_int(n)) + 1;
+        return digits + 1;
+    }
+};
+
+fn sparseMap(w: *Writer, m: Map) error{WriteFailed}!void {
+    try w.line(m.count());
+    for (m.runs) |run| {
+        try w.line(run.offset);
+        try w.line(run.len);
+    }
+    if (m.tail) {
+        try w.line(m.end);
+        try w.line(0);
+    }
+    try w.zeros(padding(m.len));
+}
+
+fn line(w: *Writer, n: u64) error{WriteFailed}!void {
+    var buffer: [21]u8 = undefined;
+    const digits = std.fmt.printInt(buffer[0..20], n, 10, .lower, .{});
+    buffer[digits] = '\n';
+    try w.raw(buffer[0 .. digits + 1]);
 }
 
 /// An entry's header as it is made, and the pax records it needs.
 const Draft = struct {
     format: Format,
     b: header.Block = std.mem.zeroes(header.Block),
-    records: [12]pax.Record = undefined,
+    records: [16]pax.Record = undefined,
     n: usize = 0,
     /// GNU: the name or link goes in a long header before the entry's.
     long_name: bool = false,
@@ -167,6 +242,7 @@ const Draft = struct {
     /// Room for the records' values the draft formats itself.
     digits: [3][24]u8 = undefined,
     stamps: [3][40]u8 = undefined,
+    realsize: [20]u8 = undefined,
 
     fn record(d: *Draft, key: []const u8, value: []const u8) void {
         d.records[d.n] = .{ .key = key, .value = value };
@@ -180,6 +256,15 @@ const Draft = struct {
         for ([_][]const u8{ e.name, e.link, e.uname, e.gname }) |s| {
             if (!text.validUtf8(s)) return d.record("hdrcharset", "BINARY");
         }
+    }
+
+    /// What says the entry is a sparse file in pax format 1.0, whose name
+    /// goes here and not in `path`.
+    fn sparse(d: *Draft, e: Entry) void {
+        d.record("GNU.sparse.major", "1");
+        d.record("GNU.sparse.minor", "0");
+        d.record("GNU.sparse.name", e.name);
+        d.record("GNU.sparse.realsize", d.realsize[0..std.fmt.printInt(&d.realsize, e.size, 10, .lower, .{})]);
     }
 
     /// uid, gid and size: octal where they fit, else a pax record (the
@@ -274,7 +359,12 @@ fn draftNames(w: *Writer, d: *Draft, h: Header) BeginError!void {
     const e = h.entry;
     const name_text = d.format != .pax or text.isAscii(e.name);
     const split = if (e.name.len <= header.name.len) null else splitPrefix(e.name, w.options.ustar_prefix);
-    if (e.name.len <= header.name.len and name_text) {
+    if (h.sparse != null) {
+        // Where a reader that knows no sparse files leaves the list and the
+        // data: beside the file, under a name that says what it is.
+        var beside: [header.name.len]u8 = undefined;
+        putTruncated(header.name.slot(&d.b), h.ustar_name orelse nameWithin(e.name, "GNUSparseFile.0/", &beside));
+    } else if (e.name.len <= header.name.len and name_text) {
         @memcpy(d.b[0..e.name.len], e.name);
     } else if (split != null and name_text and d.format != .gnu) {
         const i = split.?;
@@ -318,10 +408,11 @@ pub fn end(w: *Writer) EndError!void {
     w.open = false;
 }
 
-/// An entry whose contents are in memory: `begin`, the bytes, `end`.
+/// An entry whose contents are in memory: `begin`, the bytes, `end`. Its size
+/// is theirs, but for a sparse file, whose size is its entry's.
 pub fn add(w: *Writer, h: Header, bytes: []const u8) (BeginError || EndError || ContentsError)!void {
     var with_size = h;
-    if (h.entry.kind == .file or h.entry.kind == .hardlink) with_size.entry.size = bytes.len;
+    if (h.sparse == null and (h.entry.kind == .file or h.entry.kind == .hardlink)) with_size.entry.size = bytes.len;
     try w.begin(with_size);
     w.interface.writeAll(bytes) catch return w.failure orelse error.WriteFailed;
     try w.end();
@@ -430,7 +521,7 @@ fn paxBlock(w: *Writer, b: *header.Block, flag: u8, name: []const u8, mode: u32,
 fn paxHeader(w: *Writer, flag: u8, made: []const pax.Record, extra: []const pax.Record, h: Header) BeginError!void {
     var b = std.mem.zeroes(header.Block);
     var default_name: [header.name.len]u8 = undefined;
-    const name = h.pax_name orelse defaultPaxName(h.entry.name, &default_name);
+    const name = h.pax_name orelse nameWithin(h.entry.name, "PaxHeaders/", &default_name);
     try w.paxBlock(&b, flag, name, h.pax_mode, h);
     var len: u64 = 0;
     for (made) |rec| len += pax.recordLen(rec.key, rec.value);
@@ -443,15 +534,16 @@ fn paxHeader(w: *Writer, flag: u8, made: []const pax.Record, extra: []const pax.
     try w.zeros(padding(len));
 }
 
-/// `<dir>/PaxHeaders/<base>`, the first 100 bytes of it.
-fn defaultPaxName(name: []const u8, buffer: *[header.name.len]u8) []const u8 {
+/// `<dir>/<within><base>`, the first 100 bytes of it: a name GNU tar gives
+/// what stands beside the entry `name`.
+fn nameWithin(name: []const u8, within: []const u8, buffer: *[header.name.len]u8) []const u8 {
     const trimmed = std.mem.trimEnd(u8, name, "/");
     const slash = std.mem.findScalarLast(u8, trimmed, '/');
     const dir = if (slash) |i| trimmed[0 .. i + 1] else "";
     const base = if (slash) |i| trimmed[i + 1 ..] else trimmed;
     // The name is the first 100 bytes of the three pieces.
     var at: usize = 0;
-    for ([_][]const u8{ dir, "PaxHeaders/", base }) |piece| {
+    for ([_][]const u8{ dir, within, base }) |piece| {
         const n = @min(piece.len, buffer.len - at);
         @memcpy(buffer[at..][0..n], piece[0..n]);
         at += n;

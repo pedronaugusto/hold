@@ -37,6 +37,7 @@ test {
     _ = @import("testing/extract_test.zig");
     _ = @import("testing/owners_test.zig");
     _ = @import("testing/pack_test.zig");
+    _ = @import("testing/sparse_test.zig");
     _ = @import("testing/contract_test.zig");
     _ = @import("testing/mutated_test.zig");
     _ = @import("testing/fuzz_test.zig");

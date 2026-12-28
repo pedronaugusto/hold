@@ -10,6 +10,7 @@ const airlock = @import("airlock");
 const Entry = @import("Entry.zig");
 const Diagnostic = @import("Diagnostic.zig");
 const name_ = @import("name.zig");
+const platform = @import("platform.zig");
 const TarWriter = @import("tar/Writer.zig");
 const ZipWriter = @import("zip/Writer.zig");
 const ZipParallel = @import("zip/Parallel.zig");
@@ -37,6 +38,11 @@ pub const Options = struct {
     /// tar only: write each file's owner and group, by number. Off, the
     /// archive says nothing of whose files these were.
     owners: bool = false,
+    /// A tar in the pax format only: a file with holes is written as its data
+    /// and where that is, and extracts with its holes. Off, and in every other
+    /// archive, a hole is the zeros it reads as; a filesystem that does not
+    /// say where a file's holes are has none.
+    sparse: bool = false,
     times: Times = .file,
     /// zip only: how files are compressed, and warp's level for it. Stored
     /// files are read back through the zip's directory and not forward, as
@@ -105,7 +111,7 @@ pub const Error = error{
     /// read. The archive has a header for what it was, and is lost.
     FileChanged,
     OutOfMemory,
-} || Io.Dir.OpenError || Io.Dir.Iterator.Error || Io.Dir.StatFileError || Io.Dir.ReadLinkError || Io.File.OpenError || Io.File.Reader.Error || airlock.StatError ||
+} || Io.Dir.OpenError || Io.Dir.Iterator.Error || Io.Dir.StatFileError || Io.Dir.ReadLinkError || Io.File.OpenError || Io.File.Reader.Error || Io.File.SeekError || airlock.StatError ||
     TarWriter.BeginError || TarWriter.EndError || ZipWriter.BeginError || ZipWriter.EndError || SevenzWriter.BeginError || SevenzWriter.EndError;
 
 /// Writes everything under `dir`, opened to be iterated, into `sink`. The
@@ -195,6 +201,8 @@ const Packer = struct {
     /// The files with more than one name, by the name each went in under.
     written: std.AutoHashMapUnmanaged(airlock.FileId, []const u8) = .empty,
     names: std.heap.ArenaAllocator,
+    /// The data of the sparse file at hand.
+    runs: std.ArrayList(TarWriter.Segment) = .empty,
     /// The entry at hand, counted from zero.
     at: u64 = 0,
     summary: Summary = .{},
@@ -204,6 +212,7 @@ const Packer = struct {
         p.stack.deinit(p.gpa);
         p.path.deinit(p.gpa);
         p.written.deinit(p.gpa);
+        p.runs.deinit(p.gpa);
         p.names.deinit();
     }
 
@@ -376,6 +385,7 @@ const Packer = struct {
     fn add(p: *Packer, e: Entry, contents: ?*Io.File.Reader) Error!void {
         switch (p.sink) {
             .tar => |w| {
+                if (contents) |r| if (try p.holes(r.file, w.options.format, e.size)) return p.sparse(w, e, r);
                 try w.begin(.{ .entry = e });
                 if (contents) |r| try p.copy(r, w.contents(), e.size);
                 try w.end();
@@ -405,6 +415,47 @@ const Packer = struct {
         }
     }
 
+    /// Whether `f` is written as a sparse file: it has holes, and its data's
+    /// places are then in `runs`.
+    fn holes(p: *Packer, f: Io.File, format: TarWriter.Format, size: u64) Error!bool {
+        if (!p.options.sparse or format != .pax) return false;
+        p.runs.clearRetainingCapacity();
+        var at: u64 = 0;
+        while (at < size) {
+            const start = switch (platform.seek(f.handle, .data, at)) {
+                .at => |n| n,
+                .none => break,
+                .unknown => return false,
+            };
+            if (start >= size) break;
+            const end = switch (platform.seek(f.handle, .hole, start)) {
+                .at => |n| @min(n, size),
+                .none => size,
+                .unknown => return false,
+            };
+            // A file written to between the two questions.
+            if (start < at or end <= start) return p.fail(.size_mismatch, error.FileChanged);
+            try p.runs.append(p.gpa, .{ .offset = start, .len = end - start });
+            at = end;
+        }
+        // Whole, where one run is all of it.
+        return size != 0 and !(p.runs.items.len == 1 and p.runs.items[0].len == size);
+    }
+
+    fn sparse(p: *Packer, w: *TarWriter, e: Entry, r: *Io.File.Reader) Error!void {
+        try w.begin(.{ .entry = e, .sparse = p.runs.items });
+        for (p.runs.items) |run| {
+            r.seekTo(run.offset) catch |err| switch (err) {
+                error.EndOfStream => return p.fail(.size_mismatch, error.FileChanged),
+                error.ReadFailed => return r.err orelse error.Unexpected,
+                else => |known| return known,
+            };
+            try p.copyRun(r, w.contents(), run.len);
+        }
+        if ((try r.file.stat(p.io)).size != e.size) return p.fail(.size_mismatch, error.FileChanged);
+        try w.end();
+    }
+
     fn zipHeader(p: *const Packer, e: Entry) ZipWriter.Header {
         return .{ .entry = e, .size = e.size, .level = p.options.level, .method = p.options.method, .encryption = p.options.encryption };
     }
@@ -424,6 +475,20 @@ const Packer = struct {
         const out = try w.begin(h);
         try p.copy(contents, out, h.entry.size);
         try w.end();
+    }
+
+    /// The next `len` bytes, whatever follows them.
+    fn copyRun(p: *Packer, r: *Io.File.Reader, w: *Io.Writer, len: u64) Error!void {
+        var left = len;
+        while (left != 0) {
+            try p.io.checkCancel();
+            const n = r.interface.stream(w, .limited64(@min(left, 1 << 20))) catch |err| switch (err) {
+                error.EndOfStream => return p.fail(.size_mismatch, error.FileChanged),
+                error.ReadFailed => return r.err orelse error.Unexpected,
+                error.WriteFailed => return error.WriteFailed,
+            };
+            left -= n;
+        }
     }
 
     /// Exactly `size` bytes, and the file's end after them.

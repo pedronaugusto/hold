@@ -6,6 +6,10 @@ const aegis = @import("aegis");
 pub const block_len = 512;
 pub const Block = [block_len]u8;
 
+/// A run of a sparse file's data: the `len` bytes stored for the file's
+/// bytes from `offset`. What no run holds is a hole, and reads as zeros.
+pub const Segment = struct { offset: u64, len: u64 };
+
 /// A field's place in the block.
 pub const Field = struct {
     start: usize,

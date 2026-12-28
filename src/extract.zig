@@ -19,6 +19,7 @@ const name_ = @import("name.zig");
 const time = @import("time.zig");
 const Walk = @import("Walk.zig");
 const platform = @import("platform.zig");
+const TarReader = @import("tar/Reader.zig");
 
 /// The archive to extract, already opened.
 pub const Source = Walk.Source;
@@ -171,7 +172,7 @@ pub const Error = error{
 /// The filesystem's errors, from the calls extraction makes.
 pub const FsError = airlock.CreateError || airlock.Batch.Error || airlock.SymLinkError || Io.Dir.OpenError || Io.Dir.CreateDirError ||
     airlock.HardLinkError || Io.Dir.DeleteFileError || Io.Dir.SetTimestampsError || Io.Dir.SetFilePermissionsError || Io.File.WritePositionalError || Io.Writer.Error ||
-    Io.Dir.SetFileOwnerError || Io.File.SetOwnerError || Io.File.SetPermissionsError || platform.SetAttributeError;
+    Io.Dir.SetFileOwnerError || Io.File.SetOwnerError || Io.File.SetPermissionsError || Io.File.SetLengthError || Io.File.SeekError || platform.SetAttributeError;
 
 /// How many files and directories one airlock batch makes durable
 /// together. Each file's temp and parent stay open until its batch
@@ -576,20 +577,15 @@ const Extraction = struct {
         };
         var in_batch = false;
         defer if (!in_batch) pending.discard(x.io);
-        var buffer: [64 * 1024]u8 = undefined;
-        const w = pending.writer(x.io, &buffer);
-        while (true) {
-            // A coarse step: one cancel check a MiB.
-            try x.io.checkCancel();
-            const n = contents.stream(w, .limited(1 << 20)) catch |err| switch (err) {
-                error.EndOfStream => break,
-                error.ReadFailed => return x.walk.err(),
-                error.WriteFailed => return writeError(pending.cause()),
-            };
-            x.summary.bytes += n;
-            if (x.options.total) |limit| if (Limits.over(limit, x.summary.bytes)) return x.fail(.entry_limit, error.LimitExceeded);
+        const runs = x.walk.segments();
+        if (runs.len != 0) {
+            try x.sparse(pending.file(), contents, runs, e.size);
+        } else {
+            var buffer: [64 * 1024]u8 = undefined;
+            const w = pending.writer(x.io, &buffer);
+            x.copy(contents, w, null) catch |err| return if (err == error.WriteFailed) writeError(pending.cause()) else err;
+            w.flush() catch return writeError(pending.cause());
         }
-        w.flush() catch return writeError(pending.cause());
         if (x.options.attributes != .leave) try x.setAttributes(pending.file().handle);
         if (!ids.none()) {
             try pending.file().setOwner(x.io, ids.uid, ids.gid);
@@ -610,6 +606,61 @@ const Extraction = struct {
         name.file = id;
         name.placed = x.entry;
         x.summary.files += 1;
+    }
+
+    /// The contents to their end, or the next `len` bytes of them, counted
+    /// as they are written.
+    fn copy(x: *Extraction, contents: *Io.Reader, w: *Io.Writer, len: ?u64) Error!void {
+        var left = len orelse std.math.maxInt(u64);
+        while (left != 0) {
+            // A coarse step: one cancel check a MiB.
+            try x.io.checkCancel();
+            const n = contents.stream(w, .limited64(@min(left, 1 << 20))) catch |err| switch (err) {
+                error.EndOfStream => return,
+                error.ReadFailed => return x.walk.err(),
+                error.WriteFailed => return error.WriteFailed,
+            };
+            left -= n;
+            try x.count(n);
+        }
+    }
+
+    fn count(x: *Extraction, n: u64) error{LimitExceeded}!void {
+        x.summary.bytes +|= n;
+        if (x.options.total) |limit| if (Limits.over(limit, x.summary.bytes)) return x.fail(.entry_limit, error.LimitExceeded);
+    }
+
+    /// A sparse file: its runs written each at its place, and nothing
+    /// between them, which a filesystem that has holes leaves as one. A hole
+    /// counts as the zeros it reads as.
+    fn sparse(x: *Extraction, f: Io.File, contents: *Io.Reader, runs: []const TarReader.Segment, size: u64) Error!void {
+        var buffer: [64 * 1024]u8 = undefined;
+        var w = f.writer(x.io, &buffer);
+        var at: u64 = 0;
+        for (runs) |piece| {
+            try x.hole(contents, piece.offset - at);
+            w.seekTo(piece.offset) catch |err| return if (err == error.WriteFailed) writeError(w.err) else err;
+            x.copy(contents, &w.interface, piece.len) catch |err| return if (err == error.WriteFailed) writeError(w.err) else err;
+            at = piece.offset + piece.len;
+        }
+        w.interface.flush() catch return writeError(w.err);
+        try x.hole(contents, size - at);
+        // The last hole, or nothing where the last run ends the file.
+        try f.setLength(x.io, size);
+    }
+
+    /// Passes over `len` zeros of the contents, whose reader makes none to do
+    /// it.
+    fn hole(x: *Extraction, contents: *Io.Reader, len: u64) Error!void {
+        var left = len;
+        while (left != 0) {
+            const n = contents.discard(.limited64(left)) catch |err| switch (err) {
+                error.EndOfStream => return,
+                error.ReadFailed => return x.walk.err(),
+            };
+            left -= n;
+            try x.count(n);
+        }
     }
 
     /// The owner and group `e` is given, where any are asked for.

@@ -1,5 +1,5 @@
-//! The system calls std has no name for: one, setting an extended attribute
-//! on an open file. Everything else hold asks of a system goes through
+//! The system calls std has no name for: setting an extended attribute on an
+//! open file, and asking a file where its holes are. Everything else hold asks of a system goes through
 //! `std.Io` or airlock.
 const std = @import("std");
 const builtin = @import("builtin");
@@ -61,6 +61,44 @@ const darwin = struct {
     extern "c" fn fsetxattr(fd: c_int, name: [*:0]const u8, value: [*]const u8, size: usize, position: u32, options: c_int) c_int;
     extern "c" fn fgetxattr(fd: c_int, name: [*:0]const u8, value: [*]u8, size: usize, position: u32, options: c_int) isize;
 };
+
+/// Whether hold asks this system for a file's holes.
+pub const has_holes = is_darwin or (is_linux and @bitSizeOf(usize) == 64);
+
+pub const Seek = union(enum) {
+    /// The next byte of the kind asked for, `from` itself or after it.
+    at: u64,
+    /// There is none to the file's end.
+    none,
+    /// The filesystem does not say.
+    unknown,
+};
+
+/// Where the open file's next byte of data is, or its next hole: a file's
+/// end counts as one. It moves the file's own position, which a positional
+/// read does not use.
+pub fn seek(handle: std.Io.File.Handle, what: enum { data, hole }, from: u64) Seek {
+    if (comptime !has_holes) return .unknown;
+    const offset = std.math.cast(i64, from) orelse return .none;
+    // `<unistd.h>`: SEEK_DATA is 3 and SEEK_HOLE 4 on Linux, and the other
+    // way about on macOS.
+    const data_whence: u8 = if (is_linux) 3 else 4;
+    const whence: u8 = if (what == .data) data_whence else 7 - data_whence;
+    if (comptime is_linux) {
+        const at = linux.lseek(handle, offset, whence);
+        return switch (linux.errno(at)) {
+            .SUCCESS => .{ .at = at },
+            .NXIO => .none,
+            else => .unknown,
+        };
+    }
+    const at = std.c.lseek(handle, offset, whence);
+    return switch (std.c.errno(at)) {
+        .SUCCESS => .{ .at = @intCast(at) }, // safe: an error is -1, and any other is a place in the file
+        .NXIO => .none,
+        else => .unknown,
+    };
+}
 
 /// An attribute's value into `out`, for tests: what was set is asked of the
 /// system itself. Null where the file has none of the name.

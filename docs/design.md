@@ -92,7 +92,8 @@ otherwise with its set-user-ID bit on; `mode = .data` still drops that bit. `att
 .user` sets only attributes that grant nothing: Linux's `user.` namespace, and on macOS all but
 `com.apple.`; capabilities, access lists and security labels are passed over.
 
-**Sparse files.** `tar.Writer` takes an entry's runs of data. Extraction leaves a sparse
+**Sparse files.** `tar.Writer` takes an entry's runs of data, and `pack` asks the filesystem
+for them where told to (`sparse`): reading a file to look for zeros would read it twice. Extraction leaves a sparse
 entry's holes as holes, and still counts them against `Options.total`: what the file claims to hold is what
 a later copy of it costs.
 

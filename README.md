@@ -117,7 +117,8 @@ hostile-input rules.
   attributes), GNU (long names and links, base-256 numbers, old sparse
   files) and sparse files in pax 0.0, 0.1 and 1.0. Writes ustar, pax and
   GNU. Every header field can be set, so another writer's bytes can be
-  reproduced exactly. Sparse files are not written.
+  reproduced exactly. Sparse files are written in pax 1.0, and extract
+  with their holes.
 - **zip**: reads through the central directory or forward, ZIP64 and data
   descriptors both ways, Info-ZIP's Unicode path, Unix and timestamp fields
   and NTFS times; entries whose data overlap are refused. WinZip AES (128-
