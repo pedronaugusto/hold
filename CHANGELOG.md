@@ -6,6 +6,10 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Breaking
+
+- `Extract.Source` has a member `any`: a `switch` over it needs the arm.
+
 ### Added
 
 - `extractChosen` extracts the entries a caller chooses, under the names it gives. A name given is checked as the
@@ -13,6 +17,10 @@ follow [Semantic Versioning](https://semver.org/).
 - `Extract.Options.existing` replaces, keeps or refuses names the destination already held.
 - `Walk`: an opened archive's entries one at a time, whatever its format, each one's contents opened only when asked
   for.
+
+- `Any` opens an archive by what it holds, from a file, memory or a pipe: `detect` tells the format from the first
+  bytes, and a tar inside gzip, bzip2, xz, zstd or lz4 is decoded on the way, to no more than `Options.decoded` bytes.
+  `Walk` and `extract` take it as they take any other archive.
 
 ### Changed
 

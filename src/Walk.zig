@@ -12,6 +12,7 @@ const Entry = @import("Entry.zig");
 const Limits = @import("Limits.zig");
 const Diagnostic = @import("Diagnostic.zig");
 const name_ = @import("name.zig");
+const Any = @import("Any.zig");
 const TarReader = @import("tar/Reader.zig");
 const ZipArchive = @import("zip/Archive.zig");
 const ZipRecord = @import("zip/Record.zig");
@@ -25,6 +26,8 @@ pub const Source = union(enum) {
     zip_stream: *ZipStream,
     /// Its password, for AES folders, is the archive's own (`open`'s).
     sevenz: *SevenzArchive,
+    /// One opened by its content, compressed or not.
+    any: *Any,
 
     /// The limits the archive was opened with.
     pub fn limits(s: Source) Limits {
@@ -74,7 +77,9 @@ pub const Error = error{
     OutOfMemory,
 };
 
-source: Source,
+/// The archive walked, and the compressed one it is in, where it is.
+archive: Any.Archive,
+wrapped: ?*Any,
 options: Options,
 /// The entry given last, counted from zero.
 index: u64 = 0,
@@ -96,13 +101,23 @@ link_buffer: [name_.max_len + 1]u8 = undefined,
 /// Walks `source` from where it is: a reader that already gave entries
 /// goes on after them.
 pub fn init(source: Source, options: Options) Walk {
-    return .{ .source = source, .options = options };
+    return .{
+        .archive = switch (source) {
+            .any => |a| a.archive(),
+            inline else => |a, tag| @unionInit(Any.Archive, @tagName(tag), a),
+        },
+        .wrapped = switch (source) {
+            .any => |a| a,
+            else => null,
+        },
+        .options = options,
+    };
 }
 
 /// Releases what the walk holds; the archive stays the caller's.
 pub fn deinit(w: *Walk) void {
     w.close();
-    switch (w.source) {
+    switch (w.archive) {
         .zip => |a| w.local_extra.deinit(a.gpa),
         else => {},
     }
@@ -121,8 +136,8 @@ fn close(w: *Walk) void {
 pub fn next(w: *Walk) Error!?Item {
     w.index = w.asked;
     w.asked += 1;
-    switch (w.source) {
-        .tar => |r| return .{ .entry = (r.next() catch |e| return mapTar(e)) orelse return null },
+    switch (w.archive) {
+        .tar => |r| return .{ .entry = (r.next() catch |e| return w.mapTar(e)) orelse return w.ended() },
         .zip_stream => |s| return .{ .entry = ((s.next() catch |e| return mapStream(e)) orelse return null).entry },
         .zip => |a| {
             w.close();
@@ -144,12 +159,31 @@ pub fn next(w: *Walk) Error!?Item {
     }
 }
 
+/// After the last entry: a compressed archive's own checksum.
+fn ended(w: *Walk) Error!?Item {
+    if (w.wrapped) |any| any.finish() catch return w.inputFailed();
+    return null;
+}
+
+/// What a failed read of the archive's input was: the compressed stream it
+/// is in that is corrupt or past a limit, or the input itself.
+fn inputFailed(w: *Walk) Error {
+    const any = w.wrapped orelse return error.ReadFailed;
+    const reason: Diagnostic.Reason, const e: Error = switch (any.failure() orelse return error.ReadFailed) {
+        error.CorruptStream => .{ .codec, error.Corrupt },
+        error.LimitExceeded => .{ .entry_limit, error.LimitExceeded },
+        error.OutOfMemory => return error.OutOfMemory,
+    };
+    Diagnostic.set(w.options.diagnostic, w.index, 0, reason);
+    return e;
+}
+
 /// The contents of the entry `next` gave: exactly its size, checked as they
 /// end. Asked for once an entry; nothing that is no file has any but a
 /// zip's or 7z's symbolic link, whose target they are. What is behind the
 /// reader's `error.ReadFailed` is `err`'s to say.
 pub fn contents(w: *Walk) Error!*Io.Reader {
-    switch (w.source) {
+    switch (w.archive) {
         .tar => |r| return r.contents(),
         .zip_stream => |s| return s.contents(),
         .zip => |a| {
@@ -171,7 +205,7 @@ pub fn contents(w: *Walk) Error!*Io.Reader {
 /// checked, and one longer than any path refused without being read whole.
 /// It borrows from the walk until the next entry.
 pub fn link(w: *Walk, entry: Entry) Error![]const u8 {
-    switch (w.source) {
+    switch (w.archive) {
         .tar => return entry.link,
         .zip, .zip_stream, .sevenz => {},
     }
@@ -193,13 +227,13 @@ const Failure = TarReader.ContentsError || ZipStream.ContentsError || ZipArchive
 /// on the diagnostic where the entry's own bytes are at fault;
 /// `error.ReadFailed` where the archive's input was.
 pub fn err(w: *Walk) Error {
-    const failure: ?Failure = switch (w.source) {
+    const failure: ?Failure = switch (w.archive) {
         .tar => |r| r.err(),
         .zip_stream => |s| s.err(),
         .zip => if (w.zip_open) w.zip_contents.err() else null,
         .sevenz => |a| a.err(),
     };
-    const reason: Diagnostic.Reason, const e: Error = switch (failure orelse return error.ReadFailed) {
+    const reason: Diagnostic.Reason, const e: Error = switch (failure orelse return w.inputFailed()) {
         error.Truncated => .{ .truncated, error.Truncated },
         error.WrongPassword => .{ .authentication, error.WrongPassword },
         error.AuthenticationFailed => .{ .authentication, error.Corrupt },
@@ -215,12 +249,12 @@ pub fn err(w: *Walk) Error {
     return e;
 }
 
-fn mapTar(e: TarReader.NextError) Error {
+fn mapTar(w: *Walk, e: TarReader.NextError) Error {
     return switch (e) {
         error.Invalid => error.Invalid,
         error.Truncated => error.Truncated,
         error.LimitExceeded => error.LimitExceeded,
-        error.ReadFailed => error.ReadFailed,
+        error.ReadFailed => w.inputFailed(),
         error.OutOfMemory => error.OutOfMemory,
     };
 }

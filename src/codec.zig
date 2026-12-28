@@ -36,6 +36,10 @@ pub const Coder = union(enum) {
     lzma2: struct { dictionary: u32 },
     /// Delta or a branch converter, as xz has them.
     filter: warp.xz.Filter,
+    /// A .gz file's members, one after another.
+    gzip,
+    /// A .lz4 file's frames.
+    lz4,
 };
 
 pub const DecodeError = error{
@@ -65,6 +69,7 @@ pub const Decoder = struct {
         xz: warp.xz.Decompress.Reader,
         bzip2: warp.bzip2.Decompress.Reader,
         filter: warp.xz.FilterReader,
+        lz4: warp.lz4.Decompress.Reader,
     };
 
     /// The reader's own buffering, before a codec's window.
@@ -92,6 +97,19 @@ pub const Decoder = struct {
             .filter => |f| {
                 d.buffer = try gpa.alignedAlloc(u8, .@"4", read_len);
                 d.state = .{ .filter = .init(input, d.buffer, f) };
+                return;
+            },
+            .gzip => {
+                d.buffer = try gpa.alignedAlloc(u8, .@"4", (1 << 15) + read_len);
+                d.state = .{ .deflate = warp.Inflate.Reader.init(input, d.buffer, .{ .accept = .gzip }) catch aegis.assert.never("gzip's options are valid, and the buffer holds its window and a read") };
+                return;
+            },
+            .lz4 => {
+                const lz4: warp.lz4.Decompress.Options = .{};
+                const memory = warp.lz4.Decompress.memory(lz4.max_block_size);
+                if (Limits.over(limits.window, memory)) return error.LimitExceeded;
+                d.buffer = try gpa.alignedAlloc(u8, .@"4", read_len + memory);
+                d.state = .{ .lz4 = warp.lz4.Decompress.Reader.init(input, d.buffer, lz4) catch aegis.assert.never("the buffer holds the reader's 4 KiB and the decoder's memory") };
                 return;
             },
         };
@@ -180,6 +198,7 @@ pub const Decoder = struct {
             .xz => |*r| &r.interface,
             .bzip2 => |*r| &r.interface,
             .filter => |*r| &r.interface,
+            .lz4 => |*r| &r.interface,
         };
     }
 
@@ -213,6 +232,7 @@ pub const Decoder = struct {
                 else => error.CorruptStream,
             } else null,
             .bzip2 => |*r| if (r.err() != null) error.CorruptStream else null,
+            .lz4 => |*r| if (r.err() != null) error.CorruptStream else null,
         };
     }
 };

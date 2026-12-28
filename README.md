@@ -48,6 +48,7 @@ while (try tr.next()) |entry| {
 ```
 <!-- END GENERATED -->
 
+`hold.Any` opens an archive by what it holds, compressed or not, and
 `hold.extract` writes every entry into a directory. `hold.extractChosen` asks
 which, and under what name; the names it is given pass the same checks as the
 archive's:
@@ -55,6 +56,11 @@ archive's:
 <!-- BEGIN GENERATED zig build docs -- extract -->
 ```zig
 const hold = @import("hold");
+
+// A .tar.gz, a .zip or any other: what it is is read from its first bytes.
+var archive: hold.Any = undefined;
+try archive.open(io, gpa, .{ .file = file }, .{ .decoded = .literal("1GiB") });
+defer archive.deinit();
 
 // Everything under `docs/`, without the directory the archive wraps it all
 // in, and nothing over a file that is there already.
@@ -64,7 +70,7 @@ const Docs = struct {
         return if (std.mem.startsWith(u8, name, "docs/")) name else null;
     }
 };
-const summary = try hold.extractChosen(io, gpa, dir, .{ .tar = tr }, .{ .existing = .keep }, Docs{});
+const summary = try hold.extractChosen(io, gpa, dir, .{ .any = &archive }, .{ .existing = .keep }, Docs{});
 ```
 <!-- END GENERATED -->
 
@@ -98,6 +104,9 @@ hostile-input rules.
   zstd, Delta and the BCJ filters (x86, PowerPC, IA-64, ARM, ARM Thumb,
   SPARC, ARM64, RISC-V) and BCJ2, its four streams read side by side.
   PPMd and self-extracting archives are refused.
+- **Opening by content**: `hold.Any` tells the format from the first bytes, and
+  reads a tar inside gzip, bzip2, xz, zstd or lz4. One wrapper is undone, not
+  two, and a zip or 7z inside one is refused.
 - **Extraction**: `hold.extract` writes any of them into a directory with
   the hostile-input rules on: names checked, no write through a link,
   links last and only inside, specials refused, permissions as Python's

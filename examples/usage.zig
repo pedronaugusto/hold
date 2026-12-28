@@ -28,8 +28,13 @@ pub fn main(init: std.process.Init) !void {
     _ = &extractProject;
 }
 
-fn extractProject(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir, tr: *hold.tar.Reader) !hold.Extract.Summary {
+fn extractProject(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir, file: *std.Io.File.Reader) !hold.Extract.Summary {
     // --- README:extract ---
+    // A .tar.gz, a .zip or any other: what it is is read from its first bytes.
+    var archive: hold.Any = undefined;
+    try archive.open(io, gpa, .{ .file = file }, .{ .decoded = .literal("1GiB") });
+    defer archive.deinit();
+
     // Everything under `docs/`, without the directory the archive wraps it all
     // in, and nothing over a file that is there already.
     const Docs = struct {
@@ -38,7 +43,7 @@ fn extractProject(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir, tr: *hold
             return if (std.mem.startsWith(u8, name, "docs/")) name else null;
         }
     };
-    const summary = try hold.extractChosen(io, gpa, dir, .{ .tar = tr }, .{ .existing = .keep }, Docs{});
+    const summary = try hold.extractChosen(io, gpa, dir, .{ .any = &archive }, .{ .existing = .keep }, Docs{});
     // --- README:extract ---
     return summary;
 }
