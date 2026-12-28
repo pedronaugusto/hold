@@ -55,7 +55,10 @@ pub fn dev(b: *std.Build, tools: type) void {
     // the rivals' readers read what hold writes; run by hand.
     const interop = b.addExecutable(.{
         .name = "interop-write",
-        .root_module = b.createModule(.{ .root_source_file = p.path("testdata/tools/write.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "hold", .module = module }} }),
+        .root_module = b.createModule(.{ .root_source_file = p.path("testdata/tools/write.zig"), .target = target, .optimize = optimize, .imports = &.{
+            .{ .name = "hold", .module = module },
+            .{ .name = "aegis", .module = p.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis") },
+        } }),
     });
     b.step("interop-write", "Build the writer trials' interop check runs").dependOn(&b.addInstallArtifact(interop, .{}).step);
     check.dependOn(&interop.step);

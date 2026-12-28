@@ -44,7 +44,10 @@ a method refused by name, an encryption libarchive does not read.
 or goes.
 
 The other direction is checked outside this repository: `bay interop-write`
-(`tools/write.zig`) writes the same entries as ustar, pax and GNU, and zips
-(DEFLATE, stored, zstd, streamed with descriptors, forced ZIP64); libarchive
-must read the manifest hold wrote, and GNU tar, Python, Go, UnZip and 7-Zip
-must read them.
+(`tools/write.zig`) writes the same entries as ustar, pax and GNU tars, zips
+(DEFLATE, stored, zstd, LZMA, xz, streamed with descriptors, forced ZIP64,
+compressed side by side, appended to), a 7z by each method, cpios (newc and
+odc) and ars (BSD's and GNU's long names), a sparse tar and a directory packed
+into each format; libarchive must read the manifest hold wrote, and GNU tar,
+Python, Go, UnZip and 7-Zip must read them. The zips encrypted with AES
+(password `hold`) have no manifest: they hold what the DEFLATE one does.
