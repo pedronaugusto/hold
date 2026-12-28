@@ -219,7 +219,8 @@ fn entry(r: *Reader, f: header.Fields) NextError!?Entry {
     }
     const held = kind == .file and f.links > 1 and try r.share(&e, f);
     // What is no file has no contents to give: `skipRest` passes over them.
-    r.body = .init(r.input, left, if (kind == .file) f.sum else null, r.body.interface.buffer);
+    // A name without its file's contents may have their sum all the same.
+    r.body = .init(r.input, left, if (e.kind == .file) f.sum else null, r.body.interface.buffer);
     r.body.closed = kind != .file;
     r.pad = r.format.padding(f.size);
     r.offset += r.format.headerLen() + f.name_len + r.format.padding(r.format.headerLen() + f.name_len) + f.size + r.pad;
@@ -361,8 +362,10 @@ pub const Contents = struct {
         return c.take(limit.min(.limited64(c.left)).slice(&scratch));
     }
 
-    /// The archive's next bytes into `out`, at least one, summed.
+    /// The archive's next bytes into `out`, at least one where it has room,
+    /// summed.
     fn take(c: *Contents, out: []u8) error{ReadFailed}!usize {
+        if (out.len == 0) return 0;
         const n = try c.input.readSliceShort(out);
         if (n == 0) {
             c.failure = error.Truncated;

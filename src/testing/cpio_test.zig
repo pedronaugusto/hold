@@ -188,6 +188,13 @@ test "a sum that is not the contents' is told, of a file and of a link's target"
     });
     defer gpa.free(good);
     try expectRead("f a=abc\ns l>ab\n", good);
+    // The file's sum, beside a name that comes without the contents.
+    const named = try archiveOf(&.{
+        .{ .magic = "070702", .name = "a", .inode = 1, .links = 2, .data = "abc", .sum = 'a' + 'b' + 'c' },
+        .{ .magic = "070702", .name = "b", .inode = 1, .links = 2, .sum = 'a' + 'b' + 'c' },
+    });
+    defer gpa.free(named);
+    try expectRead("f a=abc\nh b>a\n", named);
     const file = try archiveOf(&.{.{ .magic = "070702", .name = "a", .data = "abc", .sum = 1 }});
     defer gpa.free(file);
     try std.testing.expectError(error.CrcMismatch, read(gpa, file, .{}));
