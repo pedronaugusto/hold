@@ -31,8 +31,9 @@ those packages depends on hold.
 
 **Walk.** Extraction, listing and choosing need the same thing of every format: the next
 entry, and its contents only if they are wanted. `Walk` is that, over any opened archive.
-`next` never opens an entry's contents, so a password that is missing, a method warp lacks or
-a decoder's window costs nothing for an entry that is passed over.
+`next` does not open an entry's contents, so a password that is missing, a method warp lacks or
+a decoder's window costs nothing for an entry that is passed over. A zip from a pipe is the
+exception: its next header is found by reading the entry before it.
 
 **Opened by content.** `Any` reads the first 512 bytes (`detect`: magic numbers, and for tar
 the header's own checksum) and opens the archive it finds; where they are gzip, bzip2, xz, zstd

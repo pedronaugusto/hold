@@ -15,7 +15,11 @@ pub const zip = @import("zip.zig");
 pub const sevenz = @import("sevenz.zig");
 /// The names extraction writes, and the links it makes.
 pub const name = @import("name.zig");
+/// An opened archive's entries one at a time, whatever its format.
+pub const Walk = @import("Walk.zig");
 /// Extraction into a directory, with the hostile-input rules on.
 pub const extract = @import("extract.zig").extract;
+/// Extraction of the entries a caller chooses, under the names it gives.
+pub const extractChosen = @import("extract.zig").extractChosen;
 /// Extraction's options, sources, errors and summary.
 pub const Extract = @import("extract.zig");

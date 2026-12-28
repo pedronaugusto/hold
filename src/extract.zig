@@ -17,26 +17,10 @@ const Limits = @import("Limits.zig");
 const Diagnostic = @import("Diagnostic.zig");
 const name_ = @import("name.zig");
 const time = @import("time.zig");
-const TarReader = @import("tar/Reader.zig");
-const ZipArchive = @import("zip/Archive.zig");
-const ZipStream = @import("zip/Stream.zig");
-const SevenzArchive = @import("sevenz/Archive.zig");
+const Walk = @import("Walk.zig");
 
 /// The archive to extract, already opened.
-pub const Source = union(enum) {
-    tar: *TarReader,
-    zip: *ZipArchive,
-    zip_stream: *ZipStream,
-    /// Its password, for AES folders, is the archive's own (`open`'s).
-    sevenz: *SevenzArchive,
-
-    /// The limits the archive was opened with.
-    fn limits(s: Source) Limits {
-        return switch (s) {
-            inline else => |a| a.options.limits,
-        };
-    }
-};
+pub const Source = Walk.Source;
 
 pub const Options = struct {
     /// What each file and link is made durable to; `.none` is what every
@@ -46,13 +30,16 @@ pub const Options = struct {
     place: Place = .rename,
     links: Links = .contained,
     specials: Specials = .refuse,
+    /// What an entry does to a name that was in the destination before the
+    /// extraction.
+    existing: Existing = .replace,
     mode: Mode = .data,
     /// Set each file's and directory's modification time to the archive's.
     times: bool = true,
     /// The most bytes the extraction writes, all entries together.
     total: ?Limits.Bytes = null,
-    /// For AES-encrypted zip entries; a 7z archive takes its password
-    /// when it is opened.
+    /// For encrypted zip entries; a 7z archive takes its password when it
+    /// is opened.
     password: ?*const aegis.SecretBytes = null,
     diagnostic: ?*Diagnostic = null,
 };
@@ -91,6 +78,23 @@ pub const Specials = enum {
     skip,
 };
 
+/// What becomes of a name the destination already held. Between the
+/// archive's own entries the last of a name stands, whatever is asked here.
+/// Directories merge: what is in one is asked about name by name, and one
+/// that was there keeps its permissions and times unless names are
+/// replaced. A name that folds onto another entry's, on a filesystem that
+/// ignores case, may count as held.
+pub const Existing = enum {
+    /// The entry takes the name; a directory with something in it is never
+    /// replaced by a file.
+    replace,
+    /// The entry is passed over and counted in `Summary.kept`, its contents
+    /// not read. Hard links to it name the file that was there.
+    keep,
+    /// `error.PathAlreadyExists`.
+    refuse,
+};
+
 pub const Mode = enum {
     /// As Python's `data` filter: no set-user-ID, set-group-ID or sticky
     /// bit, no write for group or others, and the owner can always read
@@ -106,7 +110,11 @@ pub const Summary = struct {
     files: u64 = 0,
     directories: u64 = 0,
     links: u64 = 0,
+    /// Entries passed over: specials under `.skip`, anti items, and those
+    /// the caller did not choose.
     skipped: u64 = 0,
+    /// Entries whose name was there and stays, under `Existing.keep`.
+    kept: u64 = 0,
     bytes: u64 = 0,
 };
 
@@ -124,23 +132,7 @@ pub const Error = error{
     /// More bytes than `Options.total`, names and link targets past the
     /// archive's `Limits.directory`, or another of its limits.
     LimitExceeded,
-    /// The archive is malformed, truncated, or an entry's contents fail
-    /// their CRC, size or MAC check; `Diagnostic` says which.
-    Invalid,
-    Truncated,
-    Corrupt,
-    /// A method warp has no decoder for, or an encryption hold refuses.
-    UnsupportedMethod,
-    UnsupportedEncryption,
-    PasswordRequired,
-    WrongPassword,
-    /// Something of the archive the reader refuses (`zip.Stream`'s stored
-    /// entries with descriptors).
-    Unsupported,
-    Canceled,
-    ReadFailed,
-    OutOfMemory,
-} || FsError;
+} || Walk.Error || FsError;
 
 /// The filesystem's errors, from the calls extraction makes.
 pub const FsError = airlock.CreateError || airlock.Batch.Error || airlock.SymLinkError || Io.Dir.OpenError || Io.Dir.CreateDirError ||
@@ -153,16 +145,61 @@ pub const batch_len = 32;
 
 /// Extracts every entry of `source` into `dir`.
 pub fn extract(io: Io, gpa: Allocator, dir: Io.Dir, source: Source, options: Options) Error!Summary {
+    return run(io, gpa, dir, source, options, Every{});
+}
+
+/// Extracts the entries of `source` that `chooser` chooses, each under the
+/// name it gives. `chooser` has
+/// `choose(entry: Entry, buffer: *[name.max_len]u8) ?[]const u8`, asked
+/// once an entry in the archive's order: null passes the entry over,
+/// `entry.name` takes it as it is, and another name, which `buffer` may hold,
+/// renames it. Whatever it returns is checked as the archive's own names
+/// are, and a symbolic link from the place it is made at. A hard link
+/// follows the file it names to its new name; one to a file passed over is
+/// `error.UnsafeLink`. A directory passed over is still made where an entry
+/// under it is chosen. `name.strip` drops leading components.
+pub fn extractChosen(io: Io, gpa: Allocator, dir: Io.Dir, source: Source, options: Options, chooser: anytype) Error!Summary {
+    return run(io, gpa, dir, source, options, chooser);
+}
+
+/// Every entry under its own name.
+const Every = struct {
+    fn choose(_: Every, entry: Entry, _: *[name_.max_len]u8) ?[]const u8 {
+        return entry.name;
+    }
+};
+
+fn run(io: Io, gpa: Allocator, dir: Io.Dir, source: Source, options: Options, chooser: anytype) Error!Summary {
     aegis.assert.invariant(options.place == .rename or options.level == .none, "extract: files in place at level .none only");
     const publish = try gpa.create(Publish);
     defer gpa.destroy(publish);
     publish.* = .{ .batch = .init(&publish.slots) };
-    var x: Extraction = .{ .io = io, .gpa = gpa, .root = .of(dir), .options = options, .walk = .{ .source = source }, .directory = source.limits().directory, .publish = publish };
+    var x: Extraction = .{
+        .io = io,
+        .gpa = gpa,
+        .root = .of(dir),
+        .options = options,
+        .walk = .init(source, .{ .password = options.password, .diagnostic = options.diagnostic }),
+        .directory = source.limits().directory,
+        .publish = publish,
+        .choosing = @TypeOf(chooser) != Every,
+    };
     defer x.deinit();
-    while (try x.walk.next(io, gpa, options)) |item| {
+    while (try x.walk.next()) |item| {
         x.entry = x.walk.index;
         try io.checkCancel();
-        try x.one(item);
+        // A 7z anti item deletes a file in an update: never extracted.
+        if (item.anti) {
+            x.summary.skipped += 1;
+            continue;
+        }
+        var buffer: [name_.max_len]u8 = undefined;
+        const chosen = chooser.choose(item.entry, &buffer) orelse {
+            x.summary.skipped += 1;
+            x.forgetName(item.entry.name);
+            continue;
+        };
+        try x.one(item.entry, chosen);
     }
     // Every file is published before a hard link may name it.
     try x.commit();
@@ -205,6 +242,11 @@ const Extraction = struct {
     /// Every name an entry took, each kept once, and what its entries made
     /// of it so far.
     names: std.StringHashMapUnmanaged(Name) = .empty,
+    /// Whether the caller names the entries: then the name each of the
+    /// archive's names was last extracted under, both checked, for the hard
+    /// links that name it.
+    choosing: bool,
+    renamed: std.StringHashMapUnmanaged([]const u8) = .empty,
     /// The links still to make, each list in the archive's order: hard links
     /// to files written, and those made only at the end, symbolic links and
     /// hard links to a name that held no file yet.
@@ -230,6 +272,9 @@ const Extraction = struct {
         placed: ?u64 = null,
         /// A hard link still to make takes its file from this name.
         wanted: bool = false,
+        /// What was there before the extraction stays (`Existing.keep`, and
+        /// any directory merged into).
+        kept: bool = false,
     };
     const Link = struct {
         path: []const u8,
@@ -240,7 +285,7 @@ const Extraction = struct {
             /// The name a hard link takes its file from, and the file there:
             /// it is made only to that file.
             file: struct { path: []const u8, id: airlock.FileId },
-            /// The same, where no file was under the name yet.
+            /// The archive's name for it, where no file was under it yet.
             name: []const u8,
         },
     };
@@ -267,6 +312,7 @@ const Extraction = struct {
         x.closeOpened();
         x.opened.deinit(x.gpa);
         x.names.deinit(x.gpa);
+        x.renamed.deinit(x.gpa);
         x.hardlinks.deinit(x.gpa);
         x.late.deinit(x.gpa);
         x.dirs.deinit(x.gpa);
@@ -300,62 +346,143 @@ const Extraction = struct {
         return e;
     }
 
-    fn one(x: *Extraction, item: Walk.Item) Error!void {
-        const e = item.entry;
-        // A 7z anti item deletes a file in an update: never extracted.
-        if (item.anti) {
-            x.summary.skipped += 1;
+    /// The archive's name `raw` extracted under `path`, a name taken.
+    fn rename(x: *Extraction, raw: []const u8, path: []const u8) error{ LimitExceeded, OutOfMemory }!void {
+        if (!x.choosing) return;
+        var buffer: [name_.max_len]u8 = undefined;
+        // A name no hard link can give: its target is checked the same.
+        const from = (name_.check(raw, &buffer) catch return) orelse return;
+        const to = x.names.getKey(path).?;
+        if (x.renamed.getPtr(from)) |held| {
+            held.* = to;
             return;
         }
+        const key = if (std.mem.eql(u8, from, to)) to else try x.keep(from);
+        try x.renamed.put(x.gpa, key, to);
+    }
+
+    /// The archive's name `raw` is an entry that is not extracted: no hard
+    /// link finds an earlier one's file by it.
+    fn forgetName(x: *Extraction, raw: []const u8) void {
+        if (!x.choosing) return;
         var buffer: [name_.max_len]u8 = undefined;
-        const path = (name_.check(e.name, &buffer) catch return x.fail(.unsafe_name, error.UnsafeName)) orelse {
+        const from = (name_.check(raw, &buffer) catch return) orelse return;
+        _ = x.renamed.remove(from);
+    }
+
+    /// The name the archive's `target`, checked, was extracted under.
+    fn nameOf(x: *const Extraction, target: []const u8) ?[]const u8 {
+        return if (x.choosing) x.renamed.get(target) else target;
+    }
+
+    /// The entry `e` extracted under `chosen`.
+    fn one(x: *Extraction, e: Entry, chosen: []const u8) Error!void {
+        var buffer: [name_.max_len]u8 = undefined;
+        const path = (name_.check(chosen, &buffer) catch return x.fail(.unsafe_name, error.UnsafeName)) orelse {
             // The destination itself (`./`): nothing to make.
             return;
         };
         switch (e.kind) {
-            .directory => {
-                _ = try x.dirOf(path, true);
-                const kept = try x.take(path, null);
-                x.names.getPtr(kept).?.placed = x.entry;
-                try x.dirs.append(x.gpa, .{ .path = kept, .mode = e.mode, .mtime = e.mtime, .entry = x.entry });
-                x.summary.directories += 1;
-            },
-            .file => try x.file(path, e, item.contents.?),
+            .directory => try x.directory_(path, e),
+            .file => if (!try x.keeps(path)) try x.file(path, e),
             .symlink => {
                 if (x.options.links == .refuse) return x.fail(.unsafe_link, error.UnsafeLink);
-                const target = if (item.link_contents) |l| l else e.link;
-                // Before the target is kept until the links are made.
-                if (target.len > name_.max_len) return x.fail(.unsafe_link, error.UnsafeLink);
-                if (x.options.links == .contained) name_.checkLink(path, target) catch return x.fail(.unsafe_link, error.UnsafeLink);
-                try x.late.append(x.gpa, .{ .path = try x.take(path, null), .entry = x.entry, .to = .{ .symbolic = try x.keep(target) } });
-                x.summary.links += 1;
+                if (!try x.keeps(path)) {
+                    const target = try x.walk.link(e);
+                    // Before the target is kept until the links are made.
+                    if (target.len > name_.max_len) return x.fail(.unsafe_link, error.UnsafeLink);
+                    if (x.options.links == .contained) name_.checkLink(path, target) catch return x.fail(.unsafe_link, error.UnsafeLink);
+                    try x.late.append(x.gpa, .{ .path = try x.take(path, null), .entry = x.entry, .to = .{ .symbolic = try x.keep(target) } });
+                    x.summary.links += 1;
+                }
             },
             .hardlink => {
                 if (x.options.links == .refuse) return x.fail(.unsafe_link, error.UnsafeLink);
-                var target_buffer: [name_.max_len]u8 = undefined;
-                const target = (name_.check(e.link, &target_buffer) catch return x.fail(.unsafe_link, error.UnsafeLink)) orelse return x.fail(.unsafe_link, error.UnsafeLink);
-                // The file the name holds now, whatever is made of it later.
-                if (x.names.getEntry(target)) |from| if (from.value_ptr.file) |id| {
-                    from.value_ptr.wanted = true;
-                    const held = from.key_ptr.*;
-                    try x.hardlinks.append(x.gpa, .{ .path = try x.take(path, id), .entry = x.entry, .to = .{ .file = .{ .path = held, .id = id } } });
-                    x.summary.links += 1;
-                    return;
-                };
-                try x.late.append(x.gpa, .{ .path = try x.take(path, null), .entry = x.entry, .to = .{ .name = try x.keep(target) } });
-                x.summary.links += 1;
+                if (!try x.keeps(path)) try x.hardLinkLater(path, e);
             },
-            .character_device, .block_device, .fifo, .other => switch (x.options.specials) {
-                .refuse => return x.fail(.special, error.Special),
-                .skip => x.summary.skipped += 1,
+            .character_device, .block_device, .fifo, .other => {
+                if (x.options.specials == .refuse) return x.fail(.special, error.Special);
+                x.summary.skipped += 1;
+                return x.forgetName(e.name);
             },
         }
+        try x.rename(e.name, path);
+    }
+
+    fn directory_(x: *Extraction, path: []const u8, e: Entry) Error!void {
+        // Asked before it is made. One merged into keeps what it was given.
+        const merged = if (x.names.get(path)) |name| name.kept else try x.standing(path) != null;
+        _ = try x.dirOf(path, true);
+        const kept = try x.take(path, null);
+        const name = x.names.getPtr(kept).?;
+        name.placed = x.entry;
+        name.kept = merged;
+        if (!merged) try x.dirs.append(x.gpa, .{ .path = kept, .mode = e.mode, .mtime = e.mtime, .entry = x.entry });
+        x.summary.directories += 1;
+    }
+
+    /// The hard link `e` under `path`, to make once its file is written.
+    fn hardLinkLater(x: *Extraction, path: []const u8, e: Entry) Error!void {
+        var target_buffer: [name_.max_len]u8 = undefined;
+        const target = (name_.check(e.link, &target_buffer) catch return x.fail(.unsafe_link, error.UnsafeLink)) orelse return x.fail(.unsafe_link, error.UnsafeLink);
+        x.summary.links += 1;
+        // The file the name holds now, whatever is made of it later.
+        if (x.nameOf(target)) |under| if (x.names.getEntry(under)) |from| if (from.value_ptr.file) |id| {
+            from.value_ptr.wanted = true;
+            const held = from.key_ptr.*;
+            return x.hardlinks.append(x.gpa, .{ .path = try x.take(path, id), .entry = x.entry, .to = .{ .file = .{ .path = held, .id = id } } });
+        };
+        try x.late.append(x.gpa, .{ .path = try x.take(path, null), .entry = x.entry, .to = .{ .name = try x.keep(target) } });
+    }
+
+    /// Something under a name before the extraction, and its identity where
+    /// it is a file.
+    const Standing = struct { file: ?airlock.FileId };
+
+    /// What was under `path`, no entry's yet, before the extraction; null
+    /// where nothing was, and where names are replaced, which need not know.
+    fn standing(x: *Extraction, path: []const u8) Error!?Standing {
+        if (x.options.existing == .replace) return null;
+        const split = splitPath(path);
+        const parent = x.dirOf(split.dir, false) catch |err| switch (err) {
+            error.FileNotFound => return null,
+            else => |other| return other,
+        };
+        const there = airlock.stat(x.io, parent, split.base, .{ .follow_symlinks = false }) catch |err| switch (err) {
+            error.FileNotFound => return null,
+            else => |other| return other,
+        };
+        if (there.kind != .file) return .{ .file = null };
+        return .{ .file = try airlock.FileId.ofPath(x.io, parent, split.base, .{ .follow_symlinks = false }) };
+    }
+
+    /// Whether the entry being made is passed over for what was under
+    /// `path` before the extraction, or refused for it.
+    fn keeps(x: *Extraction, path: []const u8) Error!bool {
+        if (x.names.get(path)) |name| {
+            if (!name.kept) return false;
+            // A directory merged into is no file's to keep out.
+            if (x.options.existing == .refuse) return x.fail(.filesystem, error.PathAlreadyExists);
+            x.summary.kept += 1;
+            return true;
+        }
+        try x.keepStanding(path, try x.standing(path) orelse return false);
+        return true;
+    }
+
+    /// `there` keeps `path`, or its entry is refused.
+    fn keepStanding(x: *Extraction, path: []const u8, there: Standing) Error!void {
+        if (x.options.existing == .refuse) return x.fail(.filesystem, error.PathAlreadyExists);
+        const kept = try x.take(path, there.file);
+        x.names.getPtr(kept).?.kept = true;
+        x.summary.kept += 1;
     }
 
     /// A file, written to a temp beside its name and published by rename
     /// when its batch commits, so a name that was a link is replaced,
     /// never followed; or written in place (`Place.in_place`).
-    fn file(x: *Extraction, path: []const u8, e: Entry, contents: *Io.Reader) Error!void {
+    fn file(x: *Extraction, path: []const u8, e: Entry) Error!void {
+        const contents = try x.walk.contents();
         // A hard link takes the file this one replaces.
         if (x.names.get(path)) |name| if (name.wanted) try x.linkWritten();
         const split = splitPath(path);
@@ -363,6 +490,9 @@ const Extraction = struct {
         // After the parent: the directories made for it take slots too.
         try x.room();
         const p = x.publish;
+        // A name of the archive's own is replaced whatever is asked of the
+        // destination's.
+        const replace = x.options.existing == .replace or x.names.contains(path);
         // The batch borrows the name until it commits.
         const kept = try x.take(path, null);
         const base = splitPath(kept).base;
@@ -372,10 +502,13 @@ const Extraction = struct {
         pending.* = airlock.create(x.io, parent, base, create) catch |err| switch (err) {
             // An earlier entry's file of the name, or the destination's own:
             // replaced, as a rename replaces it. A directory stays, and fails.
-            error.PathAlreadyExists => if (x.options.place == .in_place) again: {
+            error.PathAlreadyExists => again: {
+                if (x.options.place == .rename) return x.fail(.filesystem, error.PathAlreadyExists);
+                // One that appeared since it was asked about.
+                if (!replace) return x.keepStanding(path, try x.standing(path) orelse .{ .file = null });
                 try parent.deleteFile(x.io, base);
                 break :again try airlock.create(x.io, parent, base, create);
-            } else return err,
+            },
             else => return err,
         };
         var in_batch = false;
@@ -387,7 +520,7 @@ const Extraction = struct {
             try x.io.checkCancel();
             const n = contents.stream(w, .limited(1 << 20)) catch |err| switch (err) {
                 error.EndOfStream => break,
-                error.ReadFailed => return x.walk.contentsError(x.options),
+                error.ReadFailed => return x.walk.err(),
                 error.WriteFailed => return writeError(pending.cause()),
             };
             x.summary.bytes += n;
@@ -399,7 +532,9 @@ const Extraction = struct {
         };
         // Read from the file itself, which its rename keeps.
         const id = try airlock.FileId.of(x.io, pending.file());
-        p.batch.addPending(x.io, pending, .replace); // `room` made space
+        // `room` made space. A name that appeared since it was asked about is
+        // not replaced either; a hard link to it compares the file first.
+        p.batch.addPending(x.io, pending, if (replace) .replace else if (x.options.existing == .keep) .keep_existing else .create_new);
         in_batch = true;
         p.pending_count += 1;
         x.added(x.entry);
@@ -505,20 +640,23 @@ const Extraction = struct {
     /// Makes one link, unless a later entry's file or directory has its name.
     fn link(x: *Extraction, l: Link) Error!void {
         x.entry = l.entry;
-        const name = x.names.getPtr(l.path).?;
-        const replaced = if (name.placed) |at| at > l.entry else false;
+        const placed = x.names.get(l.path).?.placed;
+        const replaced = if (placed) |at| at > l.entry else false;
         switch (l.to) {
             // Its target was checked as the entry was read.
             .symbolic => |target| if (!replaced) {
                 const split = splitPath(l.path);
                 const parent = try x.dirOf(split.dir, true);
+                if (placed == null and try x.keptUnder(l.path)) return;
                 // Made durable with the batch, through its directory.
                 _ = try airlock.symLink(x.io, parent, target, split.base, .{ .sync = .{ .level = .none } });
                 // A file this extraction wrote of the name is gone, the link
                 // in its place: a hard link to the name would link the link
                 // itself, whose target was checked only where it stands and
                 // can lead out from a shallower name.
+                const name = x.names.getPtr(l.path).?;
                 name.file = null;
+                name.placed = l.entry;
                 try x.touch(parent, l.entry);
             },
             .file => |from| {
@@ -526,12 +664,23 @@ const Extraction = struct {
                 if (!replaced) try x.hardLink(l, from.path, from.id);
             },
             .name => |target| if (!replaced) {
-                const held = if (x.names.get(target)) |from| from.file else null;
+                const under = x.nameOf(target) orelse return x.fail(.unsafe_link, error.UnsafeLink);
+                const held = if (x.names.get(under)) |from| from.file else null;
                 const id = held orelse return x.fail(.unsafe_link, error.UnsafeLink);
-                try x.hardLink(l, target, id);
-                name.file = id;
+                try x.hardLink(l, under, id);
+                const name = x.names.getPtr(l.path).?;
+                if (!name.kept) name.file = id;
             },
         }
+    }
+
+    /// Whether something that is not the archive's stays under the link name
+    /// `path`: asked again as the link is made, since it was read long
+    /// before, and what makes it replaces what it finds.
+    fn keptUnder(x: *Extraction, path: []const u8) Error!bool {
+        try x.keepStanding(path, try x.standing(path) orelse return false);
+        x.summary.links -= 1;
+        return true;
     }
 
     /// Makes the hard link `l` to the file `id` under the name `target`.
@@ -551,6 +700,7 @@ const Extraction = struct {
         // The file is under the new name already, which may be the old
         // one: removing it could remove the file.
         if (!try x.holds(to_dir, to.base, id)) {
+            if (x.names.get(l.path).?.placed == null and try x.keptUnder(l.path)) return;
             to_dir.deleteFile(x.io, to.base) catch |err| switch (err) {
                 error.FileNotFound => {},
                 else => |other| return other,
@@ -629,6 +779,9 @@ const Extraction = struct {
                         error.PathAlreadyExists => {},
                         else => |other| return other,
                     };
+                    // Made here, so no name of the destination's.
+                    const made = path[0 .. pos + part.len];
+                    if (x.options.existing != .replace and !x.names.contains(made)) _ = try x.take(made, null);
                     // The directory it was made in gained a name.
                     try x.touch(d, x.entry);
                     break :blk x.openReal(d, part) catch |again| return x.through(again);
@@ -718,182 +871,4 @@ fn stamp(t: ?Io.Timestamp) Io.File.SetTimestamp {
 fn permissions(mode: u32) Io.File.Permissions {
     if (@hasDecl(Io.File.Permissions, "fromMode")) return .fromMode(@intCast(mode));
     return .default_file;
-}
-
-/// Each format's entries and contents, one at a time.
-const Walk = struct {
-    source: Source,
-    /// The item given last, counted from zero.
-    index: u64 = 0,
-    /// Items asked for.
-    asked: u64 = 0,
-    /// zip through the central directory: where the records are, the
-    /// open entry's contents and its local extra fields.
-    records: ?ZipArchive.Iterator = null,
-    zip_contents: ZipArchive.Contents = undefined,
-    zip_open: bool = false,
-    local_extra: std.ArrayList(u8) = .empty,
-    /// A symbolic link's target, read from its contents: one byte past the
-    /// longest shows a longer one.
-    link_buffer: [name_.max_len + 1]u8 = undefined,
-    /// The next 7z item.
-    sevenz_next: usize = 0,
-    gpa: Allocator = undefined,
-
-    const Item = struct {
-        entry: Entry,
-        contents: ?*Io.Reader,
-        link_contents: ?[]const u8 = null,
-        anti: bool = false,
-    };
-
-    fn deinit(w: *Walk) void {
-        if (w.zip_open) w.zip_contents.deinit();
-        w.local_extra.deinit(w.gpa);
-    }
-
-    fn next(w: *Walk, io: Io, gpa: Allocator, options: Options) Error!?Item {
-        _ = io;
-        w.gpa = gpa;
-        w.index = w.asked;
-        w.asked += 1;
-        switch (w.source) {
-            .tar => |r| {
-                const e = (r.next() catch |err| return mapTar(err)) orelse return null;
-                return .{ .entry = e, .contents = r.contents() };
-            },
-            .zip_stream => |s| {
-                const r = (s.next() catch |err| return mapStream(err)) orelse return null;
-                var item: Item = .{ .entry = r.entry, .contents = s.contents() };
-                if (r.entry.kind == .symlink) item.link_contents = try w.readLink(r.entry, s.contents(), options);
-                return item;
-            },
-            .zip => |a| {
-                if (w.records == null) w.records = a.iterate();
-                if (w.zip_open) {
-                    w.zip_contents.deinit();
-                    w.zip_open = false;
-                }
-                const central = w.records.?.next() orelse return null;
-                const r = a.local(central, &w.local_extra) catch |err| return switch (err) {
-                    error.Invalid => error.Invalid,
-                    error.LimitExceeded => error.LimitExceeded,
-                    error.Truncated => error.Truncated,
-                    error.ReadFailed => error.ReadFailed,
-                    error.OutOfMemory => error.OutOfMemory,
-                };
-                var item: Item = .{ .entry = r.entry, .contents = null };
-                if (r.entry.kind == .file or r.entry.kind == .symlink) {
-                    a.contents(&w.zip_contents, r, &.{}, .{ .password = options.password }) catch |err| return mapContents(err);
-                    w.zip_open = true;
-                    item.contents = w.zip_contents.reader();
-                    if (r.entry.kind == .symlink) item.link_contents = try w.readLink(r.entry, item.contents.?, options);
-                }
-                return item;
-            },
-            .sevenz => |a| {
-                const items = a.entries();
-                if (w.sevenz_next == items.len) return null;
-                const it = items[w.sevenz_next];
-                w.sevenz_next += 1;
-                var item: Item = .{ .entry = it.entry, .contents = null, .anti = it.anti };
-                if (it.anti) return item;
-                item.contents = a.contents(it, &.{}) catch |err| return mapSevenz(err);
-                if (it.entry.kind == .symlink) item.link_contents = try w.readLink(it.entry, item.contents.?, options);
-                return item;
-            },
-        }
-    }
-
-    /// The target of link `e`, which zip and 7z keep as its contents: read
-    /// to their end, so checked as any are, and refused past the longest
-    /// path without being read whole.
-    fn readLink(w: *Walk, e: Entry, r: *Io.Reader, options: Options) Error![]const u8 {
-        // Refused whatever it says.
-        if (options.links == .refuse) return "";
-        const n = if (e.size > name_.max_len) w.link_buffer.len else r.readSliceShort(&w.link_buffer) catch return w.contentsError(options);
-        if (n > name_.max_len) {
-            Diagnostic.set(options.diagnostic, w.index, 0, .unsafe_link);
-            return error.UnsafeLink;
-        }
-        return w.link_buffer[0..n];
-    }
-
-    /// What a contents reader of any format fails with.
-    const Failure = TarReader.ContentsError || ZipStream.ContentsError || ZipArchive.Contents.Error || SevenzArchive.Error;
-
-    /// What was wrong behind a contents reader's `ReadFailed`, the reason
-    /// on the diagnostic where the entry's own bytes are at fault.
-    fn contentsError(w: *Walk, options: Options) Error {
-        const failure: ?Failure = switch (w.source) {
-            .tar => |r| r.err(),
-            .zip_stream => |s| s.err(),
-            .zip => if (w.zip_open) w.zip_contents.err() else null,
-            .sevenz => |a| a.err(),
-        };
-        const reason: Diagnostic.Reason, const e: Error = switch (failure orelse return error.ReadFailed) {
-            error.Truncated => .{ .truncated, error.Truncated },
-            error.WrongPassword => .{ .authentication, error.WrongPassword },
-            error.AuthenticationFailed => .{ .authentication, error.Corrupt },
-            error.SizeMismatch => .{ .size_mismatch, error.Corrupt },
-            error.CrcMismatch => .{ .crc_mismatch, error.Corrupt },
-            error.CorruptStream => .{ .codec, error.Corrupt },
-            error.InvalidDescriptor => .{ .header_field, error.Corrupt },
-            error.Canceled => return error.Canceled,
-            error.LimitExceeded => return error.LimitExceeded,
-            error.OutOfMemory => return error.OutOfMemory,
-        };
-        Diagnostic.set(options.diagnostic, w.index, 0, reason);
-        return e;
-    }
-};
-
-fn mapTar(err: TarReader.NextError) Error {
-    return switch (err) {
-        error.Invalid => error.Invalid,
-        error.Truncated => error.Truncated,
-        error.LimitExceeded => error.LimitExceeded,
-        error.ReadFailed => error.ReadFailed,
-        error.OutOfMemory => error.OutOfMemory,
-    };
-}
-
-fn mapStream(err: ZipStream.NextError) Error {
-    return switch (err) {
-        error.Invalid => error.Invalid,
-        error.Unsupported => error.Unsupported,
-        error.LimitExceeded => error.LimitExceeded,
-        error.Truncated => error.Truncated,
-        error.ReadFailed => error.ReadFailed,
-        error.OutOfMemory => error.OutOfMemory,
-    };
-}
-
-fn mapContents(err: ZipArchive.ContentsError) Error {
-    return switch (err) {
-        error.Invalid => error.Invalid,
-        error.UnsupportedMethod => error.UnsupportedMethod,
-        error.UnsupportedEncryption => error.UnsupportedEncryption,
-        error.PasswordRequired => error.PasswordRequired,
-        error.WrongPassword => error.WrongPassword,
-        error.LimitExceeded => error.LimitExceeded,
-        error.Truncated => error.Truncated,
-        error.ReadFailed => error.ReadFailed,
-        error.OutOfMemory => error.OutOfMemory,
-    };
-}
-
-fn mapSevenz(err: SevenzArchive.ContentsError) Error {
-    return switch (err) {
-        error.Invalid => error.Invalid,
-        error.UnsupportedMethod => error.UnsupportedMethod,
-        error.UnsupportedEncryption => error.UnsupportedEncryption,
-        error.PasswordRequired => error.PasswordRequired,
-        error.LimitExceeded => error.LimitExceeded,
-        error.Corrupt => error.Corrupt,
-        error.Truncated => error.Truncated,
-        error.Canceled => error.Canceled,
-        error.ReadFailed => error.ReadFailed,
-        error.OutOfMemory => error.OutOfMemory,
-    };
 }

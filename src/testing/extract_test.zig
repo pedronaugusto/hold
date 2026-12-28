@@ -850,3 +850,170 @@ test "a directory named twice keeps its last entry's time and mode, whatever the
             try std.testing.expectEqual(@as(u32, 0o755), @as(u32, @intCast(st.permissions.toMode() & 0o7777)));
     }
 }
+
+/// Drops leading components, and passes over a name.
+const Choice = struct {
+    strip: usize = 0,
+    without: []const u8 = "",
+    /// Given instead of every name.
+    as: ?[]const u8 = null,
+
+    pub fn choose(c: Choice, entry: hold.Entry, buffer: *[hold.name.max_len]u8) ?[]const u8 {
+        if (std.mem.eql(u8, entry.name, c.without)) return null;
+        const name = c.as orelse return hold.name.strip(entry.name, c.strip);
+        @memcpy(buffer[0..name.len], name);
+        return buffer[0..name.len];
+    }
+};
+
+fn chooseTar(gpa: std.mem.Allocator, dir: std.Io.Dir, archive: []const u8, options: hold.Extract.Options, choice: Choice) hold.Extract.Error!hold.Extract.Summary {
+    var in: std.Io.Reader = .fixed(archive);
+    var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{});
+    defer tr.deinit();
+    return hold.extractChosen(std.testing.io, gpa, dir, .{ .tar = &tr }, options, choice);
+}
+
+test "chosen entries extract under the names given, and hard links follow their files there" {
+    const gpa = std.testing.allocator;
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "p-1/", .kind = .directory } },
+        .{ .entry = .{ .name = "p-1/early", .kind = .hardlink, .link = "p-1/src/a" } },
+        .{ .entry = .{ .name = "p-1/src/a" }, .contents = "one" },
+        .{ .entry = .{ .name = "p-1/src/b" }, .contents = "two" },
+        .{ .entry = .{ .name = "p-1/late", .kind = .hardlink, .link = "./p-1/src/a" } },
+    });
+    defer gpa.free(archive);
+    for ([_]hold.Extract.Place{ .rename, .in_place }) |place| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const summary = try chooseTar(gpa, tmp.dir, archive, .{ .place = place }, .{ .strip = 1, .without = "p-1/src/b" });
+        try std.testing.expectEqual(@as(u64, 1), summary.files);
+        try std.testing.expectEqual(@as(u64, 2), summary.links);
+        // The leading directory, of which nothing is left, and the one passed over.
+        try std.testing.expectEqual(@as(u64, 2), summary.skipped);
+        var buf: [8]u8 = undefined;
+        for ([_][]const u8{ "src/a", "early", "late" }) |path| try std.testing.expectEqualStrings("one", try readFile(tmp.dir, path, &buf));
+        for ([_][]const u8{ "src/b", "p-1" }) |path| try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(std.testing.io, path, .{}));
+    }
+}
+
+test "a name a caller gives is checked as the archive's own, and a link from the place it is given" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const archive = try tarOf(gpa, &.{.{ .entry = .{ .name = "f" }, .contents = "x" }});
+    defer gpa.free(archive);
+    for ([_][]const u8{ "../f", "/tmp/f", "a/../../f", "C:f", "a\\f", "" }) |bad| {
+        try std.testing.expectError(error.UnsafeName, chooseTar(gpa, tmp.dir, archive, .{}, .{ .as = bad }));
+    }
+    // Inside where the archive puts it, out from one directory higher.
+    const linked = try tarOf(gpa, &.{.{ .entry = .{ .name = "a/b/l", .kind = .symlink, .link = "../../x" } }});
+    defer gpa.free(linked);
+    try std.testing.expectError(error.UnsafeLink, chooseTar(gpa, tmp.dir, linked, .{}, .{ .strip = 1 }));
+}
+
+test "an entry passed over is not judged, and no hard link finds its file" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const unsafe = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "../evil" }, .contents = "x" },
+        .{ .entry = .{ .name = "f" }, .contents = "y" },
+    });
+    defer gpa.free(unsafe);
+    const summary = try chooseTar(gpa, tmp.dir, unsafe, .{}, .{ .without = "../evil" });
+    try std.testing.expectEqual(@as(u64, 1), summary.files);
+    try std.testing.expectEqual(@as(u64, 1), summary.skipped);
+    // The name was in the destination already: no link to what it holds.
+    const linked = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "f" }, .contents = "z" },
+        .{ .entry = .{ .name = "h", .kind = .hardlink, .link = "f" } },
+    });
+    defer gpa.free(linked);
+    try std.testing.expectError(error.UnsafeLink, chooseTar(gpa, tmp.dir, linked, .{}, .{ .without = "f" }));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(std.testing.io, "h", .{}));
+}
+
+test "names of the destination are kept or refused where asked, the archive's own still replaced" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "d/", .kind = .directory, .mode = 0o755, .mtime = hold.Entry.seconds(1_000_000_000) } },
+        .{ .entry = .{ .name = "d/there" }, .contents = "new" },
+        .{ .entry = .{ .name = "d/fresh" }, .contents = "one" },
+        .{ .entry = .{ .name = "d/fresh" }, .contents = "two" },
+        .{ .entry = .{ .name = "h", .kind = .hardlink, .link = "d/there" } },
+        .{ .entry = .{ .name = "d/there" }, .contents = "newer" },
+        .{ .entry = .{ .name = "e/f/g" }, .contents = "deep" },
+        .{ .entry = .{ .name = "e/", .kind = .directory, .mtime = hold.Entry.seconds(1_000_000_000) } },
+    });
+    defer gpa.free(archive);
+    for ([_]hold.Extract.Place{ .rename, .in_place }) |place| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.createDirPath(io, "d");
+        try tmp.dir.writeFile(io, .{ .sub_path = "d/there", .data = "old" });
+        try std.testing.expectError(error.PathAlreadyExists, extractTar(tmp.dir, archive, .{ .existing = .refuse, .place = place }));
+        var buf: [8]u8 = undefined;
+        try std.testing.expectEqualStrings("old", try readFile(tmp.dir, "d/there", &buf));
+
+        const summary = try extractTar(tmp.dir, archive, .{ .existing = .keep, .place = place });
+        try std.testing.expectEqual(@as(u64, 2), summary.kept);
+        try std.testing.expectEqual(@as(u64, 3), summary.files);
+        try std.testing.expectEqualStrings("old", try readFile(tmp.dir, "d/there", &buf));
+        try std.testing.expectEqualStrings("old", try readFile(tmp.dir, "h", &buf));
+        try std.testing.expectEqualStrings("two", try readFile(tmp.dir, "d/fresh", &buf));
+        // A directory that was there keeps its time; one made here has the archive's.
+        const there = try tmp.dir.statFile(io, "d", .{});
+        try std.testing.expect(there.mtime.nanoseconds != hold.Entry.seconds(1_000_000_000).nanoseconds);
+        const made = try tmp.dir.statFile(io, "e", .{});
+        try std.testing.expectEqual(hold.Entry.seconds(1_000_000_000).nanoseconds, made.mtime.nanoseconds);
+
+        _ = try extractTar(tmp.dir, archive, .{ .place = place });
+        try std.testing.expectEqualStrings("newer", try readFile(tmp.dir, "d/there", &buf));
+    }
+}
+
+test "a link does not take a name that is kept" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "f" }, .contents = "new" },
+        .{ .entry = .{ .name = "s", .kind = .symlink, .link = "f" } },
+        .{ .entry = .{ .name = "h", .kind = .hardlink, .link = "f" } },
+    });
+    defer gpa.free(archive);
+    for ([_][]const u8{ "s", "h" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "old" });
+    const summary = try extractTar(tmp.dir, archive, .{ .existing = .keep });
+    try std.testing.expectEqual(@as(u64, 2), summary.kept);
+    try std.testing.expectEqual(@as(u64, 0), summary.links);
+    var buf: [8]u8 = undefined;
+    for ([_][]const u8{ "s", "h" }) |path| {
+        try std.testing.expectEqual(std.Io.File.Kind.file, (try tmp.dir.statFile(io, path, .{ .follow_symlinks = false })).kind);
+        try std.testing.expectEqualStrings("old", try readFile(tmp.dir, path, &buf));
+    }
+}
+
+test "memory running out anywhere in a chosen extraction is told, and nothing leaks" {
+    const gpa = std.testing.allocator;
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "p/a" }, .contents = "one" },
+        .{ .entry = .{ .name = "p/h", .kind = .hardlink, .link = "p/a" } },
+        .{ .entry = .{ .name = "p/late", .kind = .hardlink, .link = "p/z" } },
+        .{ .entry = .{ .name = "p/z" }, .contents = "two" },
+    });
+    defer gpa.free(archive);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try std.testing.checkAllAllocationFailures(gpa, struct {
+        fn run(failing: std.mem.Allocator, dir: std.Io.Dir, bytes: []const u8) !void {
+            try dir.createDirPath(std.testing.io, "dest");
+            const dest = try dir.openDir(std.testing.io, "dest", .{});
+            defer dest.close(std.testing.io);
+            defer dir.deleteTree(std.testing.io, "dest") catch {}; // what is left is a test's scratch
+            _ = try chooseTar(failing, dest, bytes, .{ .existing = .keep }, .{ .strip = 1 });
+        }
+    }.run, .{ tmp.dir, archive });
+}

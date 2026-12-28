@@ -24,6 +24,7 @@ test {
     _ = @import("testing/tar_test.zig");
     _ = @import("testing/zip_test.zig");
     _ = @import("name.zig");
+    _ = @import("Walk.zig");
     _ = @import("testing/extract_test.zig");
     _ = @import("testing/contract_test.zig");
     _ = @import("testing/mutated_test.zig");

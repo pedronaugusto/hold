@@ -48,6 +48,29 @@ while (try tr.next()) |entry| {
 ```
 <!-- END GENERATED -->
 
+`hold.extract` writes every entry into a directory. `hold.extractChosen` asks
+which, and under what name; the names it is given pass the same checks as the
+archive's:
+
+<!-- BEGIN GENERATED zig build docs -- extract -->
+```zig
+const hold = @import("hold");
+
+// Everything under `docs/`, without the directory the archive wraps it all
+// in, and nothing over a file that is there already.
+const Docs = struct {
+    pub fn choose(_: @This(), entry: hold.Entry, _: *[hold.name.max_len]u8) ?[]const u8 {
+        const name = hold.name.strip(entry.name, 1) orelse return null;
+        return if (std.mem.startsWith(u8, name, "docs/")) name else null;
+    }
+};
+const summary = try hold.extractChosen(io, gpa, dir, .{ .tar = tr }, .{ .existing = .keep }, Docs{});
+```
+<!-- END GENERATED -->
+
+`hold.Walk` gives an opened archive's entries one at a time, whatever its
+format, and opens an entry's contents only when asked.
+
 ## Design
 
 [docs/design.md](docs/design.md) holds the architecture and the
@@ -80,7 +103,8 @@ hostile-input rules.
   links last and only inside, specials refused, permissions as Python's
   `data` filter, a total bound, files through airlock: published by
   rename, or in place at `level = .none` (the fast mode, where a crash may
-  leave part of a file under its name).
+  leave part of a file under its name). Entries can be chosen and renamed,
+  and names already in the directory replaced, kept or refused.
 
 ## Built with
 

@@ -24,4 +24,21 @@ pub fn main(init: std.process.Init) !void {
         std.debug.assert(std.mem.eql(u8, contents.buffered(), "hello, world\n"));
     }
     // --- README:usage ---
+    // Compiled with the rest and not run: it writes files.
+    _ = &extractProject;
+}
+
+fn extractProject(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir, tr: *hold.tar.Reader) !hold.Extract.Summary {
+    // --- README:extract ---
+    // Everything under `docs/`, without the directory the archive wraps it all
+    // in, and nothing over a file that is there already.
+    const Docs = struct {
+        pub fn choose(_: @This(), entry: hold.Entry, _: *[hold.name.max_len]u8) ?[]const u8 {
+            const name = hold.name.strip(entry.name, 1) orelse return null;
+            return if (std.mem.startsWith(u8, name, "docs/")) name else null;
+        }
+    };
+    const summary = try hold.extractChosen(io, gpa, dir, .{ .tar = tr }, .{ .existing = .keep }, Docs{});
+    // --- README:extract ---
+    return summary;
 }

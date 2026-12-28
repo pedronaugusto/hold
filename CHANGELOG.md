@@ -6,6 +6,19 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `extractChosen` extracts the entries a caller chooses, under the names it gives. A name given is checked as the
+  archive's own are, and hard links follow the files they name. `name.strip` drops leading components.
+- `Extract.Options.existing` replaces, keeps or refuses names the destination already held.
+- `Walk`: an opened archive's entries one at a time, whatever its format, each one's contents opened only when asked
+  for.
+
+### Changed
+
+- An entry whose name is refused is refused before its contents are opened: `error.UnsafeName` where the same entry
+  also lacked its password or its method gave that error first.
+
 ## [0.3.1] - 2026-12-27
 
 ### Changed

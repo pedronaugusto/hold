@@ -44,6 +44,26 @@ pub fn check(raw: []const u8, buffer: *[max_len]u8) CheckError!?[]const u8 {
     return buffer[0..len];
 }
 
+/// `raw` without its first `n` components, as a choice of names to extract
+/// under (`hold.extractChosen`): `project-1.2/src/main.c` less one is
+/// `src/main.c`. Null where nothing is left, as for the leading directory
+/// itself. Empty and `.` components are not counted, and no other is
+/// judged: what is returned is checked where it is used.
+pub fn strip(raw: []const u8, n: usize) ?[]const u8 {
+    var rest = raw;
+    var dropped: usize = 0;
+    while (true) {
+        rest = std.mem.trimStart(u8, rest, "/");
+        const slash = std.mem.findScalar(u8, rest, '/') orelse rest.len;
+        const part = rest[0..slash];
+        if (part.len == 0) return null;
+        const counts = !std.mem.eql(u8, part, ".");
+        if (counts and dropped == n) return rest;
+        rest = rest[slash..];
+        if (counts) dropped += 1;
+    }
+}
+
 /// Whether Windows would read `part`, one component, as something else: a
 /// device name with any extension and spaces before it, a colon (a stream
 /// name), or a trailing dot or space, which Windows strips. The rules are
@@ -95,6 +115,16 @@ test check {
     for ([_][]const u8{ "/etc/passwd", "../x", "a/../../x", "a/..", "C:x", "c:/x", "a\\..\\x", "a\x00b", "" }) |bad| {
         try std.testing.expectError(error.UnsafeName, check(bad, &buf));
     }
+}
+
+test strip {
+    try std.testing.expectEqualStrings("src/main.c", strip("p-1.2/src/main.c", 1).?);
+    try std.testing.expectEqualStrings("src/", strip("./p-1.2//src/", 1).?);
+    try std.testing.expectEqualStrings("a/b", strip("a/b", 0).?);
+    try std.testing.expectEqual(@as(?[]const u8, null), strip("p-1.2/", 1));
+    try std.testing.expectEqual(@as(?[]const u8, null), strip("p-1.2/f", 2));
+    // A way out is left for the check to refuse.
+    try std.testing.expectEqualStrings("../x", strip("a/../x", 1).?);
 }
 
 test "a device name is reserved with spaces before its extension, and a port by a zero or a superscript digit" {
