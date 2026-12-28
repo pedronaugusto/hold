@@ -154,7 +154,11 @@ fn packHole(a: std.mem.Allocator, dir: std.Io.Dir, sparse: bool) ![]u8 {
 }
 
 fn packHoleOnce(a: std.mem.Allocator, dir: std.Io.Dir) !void {
-    a.free(try packHole(a, dir, true));
+    a.free(packHole(a, dir, true) catch |err| switch (err) {
+        // The archive is written to memory, which is all that can fail it.
+        error.WriteFailed => return error.OutOfMemory,
+        else => |e| return e,
+    });
 }
 
 test "a file with a hole packs as its data where asked, and comes out the same file" {

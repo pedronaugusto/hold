@@ -1,6 +1,7 @@
-//! The system calls std has no name for: setting an extended attribute on an
-//! open file, and asking a file where its holes are. Everything else hold asks of a system goes through
-//! `std.Io` or airlock.
+//! The system calls std has no name for, or has and does not make: setting an
+//! extended attribute on an open file, giving a name an owner, and asking a
+//! file where its holes are. Everything else hold asks of a system goes
+//! through `std.Io` or airlock.
 const std = @import("std");
 const builtin = @import("builtin");
 const aegis = @import("aegis");
@@ -54,6 +55,40 @@ pub fn setAttribute(handle: std.Io.File.Handle, name: []const u8, value: []const
 fn call(handle: std.Io.File.Handle, name: [:0]const u8, value: []const u8) std.posix.E {
     if (comptime is_linux) return linux.errno(linux.fsetxattr(handle, name.ptr, value.ptr, value.len, 0));
     return std.c.errno(darwin.fsetxattr(handle, name.ptr, value.ptr, value.len, 0, 0));
+}
+
+const has_owners = is_linux or (builtin.link_libc and @hasDecl(std.c, "fchownat") and builtin.target.os.tag != .windows and builtin.target.os.tag != .wasi);
+
+/// Gives `base`, a name in `dir`, an owner and a group, null for one it
+/// keeps; a symbolic link itself, never what it leads to. `Dir.setFileOwner`
+/// is this call, and std's own `Io` stops the program there (Zig 0.17).
+pub fn setOwner(dir: std.Io.Dir, base: []const u8, uid: ?std.Io.File.Uid, gid: ?std.Io.File.Gid) std.Io.Dir.SetFileOwnerError!void {
+    if (comptime !has_owners) return error.Unexpected; // as `File.setOwner` where files have none
+    var buffer: [std.Io.Dir.max_name_bytes + 1]u8 = undefined;
+    if (base.len >= buffer.len) return error.NameTooLong;
+    if (std.mem.findScalar(u8, base, 0) != null) return error.BadPathName;
+    @memcpy(buffer[0..base.len], base);
+    buffer[base.len] = 0;
+    const named = buffer[0..base.len :0];
+    const unchanged = std.math.maxInt(u32);
+    while (true) switch (chown(dir.handle, named, uid orelse unchanged, gid orelse unchanged)) {
+        .SUCCESS => return,
+        .INTR => {},
+        .ACCES => return error.AccessDenied,
+        .PERM => return error.PermissionDenied,
+        .IO => return error.InputOutput,
+        .LOOP => return error.SymLinkLoop,
+        .NAMETOOLONG => return error.NameTooLong,
+        .NOENT, .NOTDIR => return error.FileNotFound,
+        .NOMEM => return error.SystemResources,
+        .ROFS => return error.ReadOnlyFileSystem,
+        else => |e| return std.posix.unexpectedErrno(e),
+    };
+}
+
+fn chown(dir: std.Io.Dir.Handle, name: [:0]const u8, uid: std.Io.File.Uid, gid: std.Io.File.Gid) std.posix.E {
+    if (comptime is_linux) return linux.errno(linux.fchownat(dir, name.ptr, uid, gid, linux.AT.SYMLINK_NOFOLLOW));
+    return std.c.errno(std.c.fchownat(dir, name.ptr, uid, gid, std.c.AT.SYMLINK_NOFOLLOW));
 }
 
 const darwin = struct {

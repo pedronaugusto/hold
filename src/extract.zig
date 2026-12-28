@@ -401,14 +401,17 @@ const Extraction = struct {
         return e;
     }
 
+    /// `raw` as a hard link would ask for it, null where none can.
+    fn askable(raw: []const u8, buffer: *[name_.max_len]u8) ?[]const u8 {
+        // glint-ignore: Z026 -- a hard link's target is checked the same, so a name refused is one none can give
+        return name_.check(raw, buffer) catch null;
+    }
+
     /// The archive's name `raw` extracted under `path`, a name taken.
     fn rename(x: *Extraction, raw: []const u8, path: []const u8) error{ LimitExceeded, OutOfMemory }!void {
         if (!x.choosing) return;
         var buffer: [name_.max_len]u8 = undefined;
-        // A name no hard link can give: its target is checked the same.
-        const from = (name_.check(raw, &buffer) catch |err| switch (err) {
-            error.UnsafeName => return,
-        }) orelse return;
+        const from = askable(raw, &buffer) orelse return;
         const to = x.names.getKey(path).?;
         if (x.renamed.getPtr(from)) |held| {
             held.* = to;
@@ -422,11 +425,8 @@ const Extraction = struct {
     /// link finds an earlier one's file by it.
     fn forgetName(x: *Extraction, raw: []const u8) void {
         if (!x.choosing) return;
-        // Nor does one find it by a name refused, and nothing was kept under that.
         var buffer: [name_.max_len]u8 = undefined;
-        const from = (name_.check(raw, &buffer) catch |err| switch (err) {
-            error.UnsafeName => return,
-        }) orelse return;
+        const from = askable(raw, &buffer) orelse return;
         _ = x.renamed.remove(from);
     }
 
@@ -860,7 +860,7 @@ const Extraction = struct {
     /// Makes the symbolic link `base` of `parent` over whatever is there.
     fn symLink(x: *Extraction, parent: Io.Dir, target: []const u8, base: []const u8, ids: Ids) Error!void {
         _ = try airlock.symLink(x.io, parent, target, base, .{ .sync = .{ .level = .none } });
-        if (!ids.none()) try parent.setFileOwner(x.io, base, ids.uid, ids.gid, .{ .follow_symlinks = false });
+        if (!ids.none()) try platform.setOwner(parent, base, ids.uid, ids.gid);
     }
 
     /// Makes the symbolic link `base` of `parent`, and is false where
@@ -944,7 +944,7 @@ const Extraction = struct {
             // that closes nothing.
             const dir = if (x.options.level != .none) try x.dirOf(d.path, true) else null;
             const parent = try x.dirOf(split.dir, true);
-            if (!d.ids.none()) try parent.setFileOwner(x.io, split.base, d.ids.uid, d.ids.gid, .{ .follow_symlinks = false });
+            if (!d.ids.none()) try platform.setOwner(parent, split.base, d.ids.uid, d.ids.gid);
             if (builtin.target.os.tag != .windows) try parent.setFilePermissions(x.io, split.base, permissions(x.dirMode(d.mode)), .{ .follow_symlinks = false });
             if (x.options.times) if (d.mtime) |t| {
                 try airlock.setTimes(x.io, parent, split.base, .{ .modify_timestamp = stamp(t) });
