@@ -140,8 +140,9 @@ hostile-input rules.
   SPARC, ARM64, RISC-V) and BCJ2, its four streams read side by side.
   PPMd and self-extracting archives are refused. Written: solid folders of
   LZMA2, LZMA, zstd, DEFLATE or stored files, the header compressed, into a
-  file or memory, since a 7z's start is written last. Nothing is encrypted
-  or filtered there.
+  file or memory, since a 7z's start is written last. 7-Zip itself does not
+  read zstd there; 7-Zip ZS and libarchive do. Nothing is encrypted or
+  filtered there.
 - **ar**: reads static libraries and Debian packages, with GNU's and BSD's
   long names, and writes either. The index of symbols is passed over and not
   written (`ranlib` makes one), and a thin archive is refused.

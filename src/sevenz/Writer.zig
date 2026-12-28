@@ -43,8 +43,9 @@ pub const Output = union(enum) {
     }
 };
 
-/// What a folder's bytes are compressed with. 7-Zip reads them all, zstd not
-/// in its older versions.
+/// What a folder's bytes are compressed with. 7-Zip reads all but zstd, which
+/// is an ID of 7-Zip ZS's that libarchive and hold read too: 7-Zip itself has
+/// no zstd in a 7z.
 pub const Method = enum { lzma2, lzma, zstd, deflate, copy };
 
 pub const Options = struct {
