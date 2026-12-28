@@ -14,6 +14,7 @@ const Allocator = std.mem.Allocator;
 const aegis = @import("aegis");
 const format = @import("format.zig");
 const aes = @import("aes.zig");
+const zipcrypto = @import("zipcrypto.zig");
 const Record = @import("Record.zig");
 const codec = @import("../codec.zig");
 const Limits = @import("../Limits.zig");
@@ -159,7 +160,9 @@ pub fn find(a: *const Archive, name: []const u8) ?Record {
 // Contents
 
 pub const ContentsOptions = struct {
-    /// The password of an AES entry.
+    /// The password of an entry encrypted with WinZip AES or ZipCrypto. What
+    /// ZipCrypto held was never well protected, and nothing says it is as it
+    /// was written: its CRC-32 is anyone's to set.
     password: ?*const aegis.SecretBytes = null,
 };
 
@@ -169,10 +172,12 @@ pub const ContentsError = error{
     Invalid,
     /// The method is one warp has no decoder for yet.
     UnsupportedMethod,
-    /// ZipCrypto, PKWARE's strong encryption or AES-192.
+    /// PKWARE's strong encryption or AES-192.
     UnsupportedEncryption,
-    /// An AES entry and no password.
+    /// An encrypted entry and no password.
     PasswordRequired,
+    /// AES tells all but one wrong password in 65,536 here, and ZipCrypto
+    /// all but one in 256; the rest fail as the contents are read.
     WrongPassword,
     /// A codec's header asks for more history than `Limits.window`.
     LimitExceeded,
@@ -188,6 +193,7 @@ pub const Contents = struct {
     stored_buffer: [16 * 1024]u8,
     file_view: Io.Reader,
     decrypt: ?aes.Reader = null,
+    zipcrypto: ?zipcrypto.Reader = null,
     decoder: codec.Decoder,
     checked: Checked,
 
@@ -204,6 +210,7 @@ pub const Contents = struct {
     pub fn err(c: *const Contents) ?Error {
         if (c.stored.failure) |e| return e;
         if (c.decrypt) |*d| if (d.failure) |e| return e;
+        if (c.zipcrypto) |*d| if (d.failure) |e| return e;
         if (c.decoder.failure()) |e| return e;
         return c.checked.failure;
     }
@@ -211,6 +218,7 @@ pub const Contents = struct {
     pub fn deinit(c: *Contents) void {
         c.decoder.deinit();
         if (c.decrypt) |*d| d.deinit();
+        if (c.zipcrypto) |*d| d.deinit();
         c.* = undefined;
     }
 };
@@ -219,14 +227,15 @@ pub const Contents = struct {
 /// (any length; the buffered reads need it as long as what they ask).
 pub fn contents(a: *Archive, c: *Contents, record: Record, buffer: []u8, options: ContentsOptions) ContentsError!void {
     switch (record.encryption) {
-        .none, .aes => {},
-        .zipcrypto, .strong => return a.failContents(record.offset, .unsupported_encryption, error.UnsupportedEncryption),
+        .none, .aes, .zipcrypto => {},
+        .strong => return a.failContents(record.offset, .unsupported_encryption, error.UnsupportedEncryption),
     }
     const data = try a.localData(record);
     const input = try a.source.readerAt(data, &c.file_view);
     c.stored = .init(input, record.compressed, &c.stored_buffer);
     var plain: *Io.Reader = &c.stored.interface;
     c.decrypt = null;
+    c.zipcrypto = null;
     if (record.aes) |info| {
         const password = options.password orelse return a.failContents(record.offset, .password_required, error.PasswordRequired);
         c.decrypt = @as(aes.Reader, undefined);
@@ -243,6 +252,24 @@ pub fn contents(a: *Archive, c: *Contents, record: Record, buffer: []u8, options
         plain = &c.decrypt.?.interface;
     }
     errdefer if (c.decrypt) |*d| d.deinit();
+    if (record.encryption == .zipcrypto) {
+        const password = options.password orelse return a.failContents(record.offset, .password_required, error.PasswordRequired);
+        // A descriptor's CRC comes after the contents: a writer that had none
+        // yet used the time, as Info-ZIP does.
+        const last: u8 = @intCast(if (record.flags & format.Flags.descriptor != 0) record.dos_time >> 8 else record.crc >> 24); // safe: the highest byte of either
+        c.zipcrypto = @as(zipcrypto.Reader, undefined);
+        c.zipcrypto.?.init(plain, record.compressed, last, password) catch |e| {
+            c.zipcrypto = null;
+            return switch (e) {
+                error.WrongPassword => a.failContents(record.offset, .authentication, error.WrongPassword),
+                error.Invalid => a.failContents(record.offset, .header_field, error.Invalid),
+                error.Truncated => error.Truncated,
+                error.ReadFailed => if (c.stored.failure != null) error.Truncated else error.ReadFailed,
+            };
+        };
+        plain = &c.zipcrypto.?.interface;
+    }
+    errdefer if (c.zipcrypto) |*d| d.deinit();
     c.decoder.init(a.gpa, .{ .method = record.method }, plain, .{ .limits = a.options.limits, .size = record.entry.size }) catch |e| return switch (e) {
         error.UnsupportedMethod => blk: {
             if (a.options.diagnostic) |d| d.* = .{ .offset = record.offset, .reason = .unsupported_method, .method = @backingInt(record.method) };

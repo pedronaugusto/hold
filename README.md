@@ -108,7 +108,9 @@ hostile-input rules.
   and NTFS times; entries whose data overlap are refused. WinZip AES (128-
   and 256-bit) is read and written: it hides contents, not names, and the
   format's key derivation is weak, so the password has to be a long one.
-  ZipCrypto, PKWARE's strong encryption and AES-192 are refused by name.
+  ZipCrypto is read, for old archives, and not written: it protects next to
+  nothing and authenticates nothing. PKWARE's strong encryption and AES-192
+  are refused by name.
   Methods: stored, DEFLATE, zstd, LZMA and xz both ways; Deflate64 and bzip2
   read. PPMd is refused by name. A name without the UTF-8 flag is UTF-8 when it is
   well formed, code page 437 decoded when an MS-DOS host wrote it, and its

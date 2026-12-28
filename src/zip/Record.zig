@@ -13,9 +13,11 @@ pub const Encryption = enum {
     none,
     /// WinZip AES, read with a password.
     aes,
-    /// Traditional PKWARE encryption: refused.
+    /// Traditional PKWARE encryption, read with a password: weak whatever
+    /// the password, and nothing authenticates the contents.
     zipcrypto,
-    /// PKWARE's strong encryption: refused.
+    /// PKWARE's strong encryption, or a method of WinZip AES without its
+    /// field: refused.
     strong,
 };
 
@@ -127,7 +129,7 @@ pub fn describe(r: *Record) void {
         if (format.unixMtime(data)) |s| e.mtime = Entry.seconds(s);
     }
     if (r.flags & format.Flags.encrypted != 0) {
-        r.encryption = if (r.flags & format.Flags.strong_encryption != 0) .strong else .zipcrypto;
+        r.encryption = if (r.flags & format.Flags.strong_encryption != 0 or r.method == .aes) .strong else .zipcrypto;
         if (@backingInt(r.method) == @backingInt(Method.aes)) {
             if (found.aes) |data| {
                 if (format.Aes.parse(data)) |a| {

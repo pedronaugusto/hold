@@ -200,7 +200,7 @@ fn readZip(gpa: std.mem.Allocator, archive: *hold.zip.Archive, r: hold.zip.Recor
     var c: hold.zip.Archive.Contents = undefined;
     var tried: usize = 0;
     while (true) {
-        archive.contents(&c, r, &.{}, .{ .password = if (r.aes != null) &secrets[tried] else null }) catch |err| switch (err) {
+        archive.contents(&c, r, &.{}, .{ .password = if (r.encryption != .none) &secrets[tried] else null }) catch |err| switch (err) {
             error.WrongPassword => {
                 tried += 1;
                 if (tried == secrets.len) return err;

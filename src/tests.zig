@@ -16,6 +16,7 @@ test {
     _ = @import("zip/Stream.zig");
     _ = @import("zip/Writer.zig");
     _ = @import("zip/aes.zig");
+    _ = @import("zip/zipcrypto.zig");
     _ = @import("sevenz/header.zig");
     _ = @import("sevenz/aes.zig");
     _ = @import("sevenz/Archive.zig");

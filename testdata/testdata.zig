@@ -94,7 +94,7 @@ pub const zip = [_]Case{
     .{ .name = "libarchive/zip_ppmd8_crash_2.zipx", .archive = @embedFile("libarchive/zip_ppmd8_crash_2.zipx"), .manifest = @embedFile("libarchive/zip_ppmd8_crash_2.zipx.manifest") },
     .{ .name = "libarchive/zip_ppmd8_multi.zipx", .archive = @embedFile("libarchive/zip_ppmd8_multi.zipx"), .manifest = @embedFile("libarchive/zip_ppmd8_multi.zipx.hold") },
     .{ .name = "libarchive/zip_symlink.zip", .archive = @embedFile("libarchive/zip_symlink.zip"), .manifest = @embedFile("libarchive/zip_symlink.zip.manifest") },
-    .{ .name = "libarchive/zip_traditional_encryption_data.zip", .archive = @embedFile("libarchive/zip_traditional_encryption_data.zip"), .manifest = @embedFile("libarchive/zip_traditional_encryption_data.zip.hold") },
+    .{ .name = "libarchive/zip_traditional_encryption_data.zip", .archive = @embedFile("libarchive/zip_traditional_encryption_data.zip"), .manifest = @embedFile("libarchive/zip_traditional_encryption_data.zip.manifest") },
     .{ .name = "libarchive/zip_ux.zip", .archive = @embedFile("libarchive/zip_ux.zip"), .manifest = @embedFile("libarchive/zip_ux.zip.manifest") },
     .{ .name = "libarchive/zip_winzip_aes128.zip", .archive = @embedFile("libarchive/zip_winzip_aes128.zip"), .manifest = @embedFile("libarchive/zip_winzip_aes128.zip.manifest") },
     .{ .name = "libarchive/zip_winzip_aes256.zip", .archive = @embedFile("libarchive/zip_winzip_aes256.zip"), .manifest = @embedFile("libarchive/zip_winzip_aes256.zip.manifest") },
