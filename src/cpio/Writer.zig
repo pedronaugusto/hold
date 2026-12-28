@@ -169,7 +169,7 @@ pub fn finish(w: *Writer) BeginError!void {
 fn header(w: *Writer, name: []const u8, f: format_.Fields) BeginError!void {
     var b: format_.Block = undefined;
     const name_len = name.len + 1;
-    const len = switch (w.options.format) {
+    const len: usize = switch (w.options.format) {
         .newc => newc: {
             @memcpy(b[0..6], "070701");
             const numbers = [_]u64{ f.inode, f.mode, f.uid, f.gid, f.links, f.mtime, f.size, f.device.major, f.device.minor, f.special.major, f.special.minor, name_len, 0 };

@@ -62,8 +62,7 @@ pub fn init(writer: *Writer, io: Io, options: Options) Parallel {
 
 /// Waits for the tasks there are, and releases what was not written.
 pub fn deinit(p: *Parallel) void {
-    while (p.queue.popFirst()) |node| {
-        const slot: *Slot = @fieldParentPtr("node", node);
+    while (p.next()) |slot| {
         // glint-ignore: Z026 -- the entry is not written: neither what it came to nor why it could not is anyone's
         if (slot.future.cancel(p.io)) |_| {} else |_| {}
         p.release(slot);
@@ -168,6 +167,12 @@ fn admit(p: *Parallel, h: Writer.Header, size: u64, held: u64) Error!?*Slot {
     return slot;
 }
 
+/// The first of the entries begun, out of the queue.
+fn next(p: *Parallel) ?*Slot {
+    const node = p.queue.popFirst() orelse return null;
+    return @alignCast(@fieldParentPtr("node", node)); // safe: only `begin` queues, and only a Slot's node
+}
+
 fn release(p: *Parallel, slot: *Slot) void {
     p.used -= slot.cost;
     slot.arena.promote(p.writer.gpa).deinit();
@@ -176,7 +181,7 @@ fn release(p: *Parallel, slot: *Slot) void {
 
 /// The first entry into the archive, once it is compressed.
 fn writeFirst(p: *Parallel) Error!void {
-    const slot: *Slot = @fieldParentPtr("node", p.queue.popFirst().?);
+    const slot = p.next().?;
     defer p.release(slot);
     const done = slot.future.await(p.io) catch |e| return switch (e) {
         // Grown past the room there was: a matter of its contents alone too.
