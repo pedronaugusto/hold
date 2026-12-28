@@ -163,7 +163,9 @@ test "a file with a hole packs as its data where asked, and comes out the same f
     if (!try withHole(tmp.dir, "file")) return error.SkipZigTest;
     const bytes = try packHole(gpa, tmp.dir, true);
     defer gpa.free(bytes);
-    try std.testing.expect(bytes.len < hole_len);
+    // The hole before the data is left out on every system. The one after it
+    // is not on macOS, which fills it when the file is written to the disk.
+    try std.testing.expect(bytes.len < hole_len + hole_len / 2);
     const whole = try packHole(gpa, tmp.dir, false);
     defer gpa.free(whole);
     try std.testing.expect(whole.len > 2 * hole_len);

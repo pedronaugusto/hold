@@ -187,6 +187,8 @@ pub fn begin(w: *Writer, h: Header) BeginError!*Io.Writer {
     // A directory's name has no `/` at its end here: its kind says it.
     const name = if (e.kind == .directory) std.mem.trimEnd(u8, e.name, "/") else e.name;
     if (std.mem.findScalar(u8, name, 0) != null) return error.InvalidName;
+    // Asked first: the count alone reads past a name that ends inside a character.
+    if (!std.unicode.wtf8ValidateSlice(name)) return error.InvalidName;
     const units = std.unicode.calcWtf16LeLen(name) catch return error.InvalidName;
     // All the memory the entry needs of the header, before any of it is
     // written.

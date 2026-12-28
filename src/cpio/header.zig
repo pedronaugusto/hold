@@ -159,7 +159,7 @@ fn parseOdc(b: *const [odc_len]u8) error{InvalidNumber}!Fields {
 
 /// Thirteen words; a number of two has its high word first, in either byte
 /// order.
-fn parseBinary(b: *const [binary_len]u8, order: std.builtin.Endian) Fields {
+fn parseBinary(b: *const [binary_len]u8, order: std.lang.Endian) Fields {
     var n: [13]u32 = undefined;
     for (&n, 0..) |*slot, i| slot.* = std.mem.readInt(u16, b[i * 2 ..][0..2], order);
     return .{

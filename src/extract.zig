@@ -406,7 +406,9 @@ const Extraction = struct {
         if (!x.choosing) return;
         var buffer: [name_.max_len]u8 = undefined;
         // A name no hard link can give: its target is checked the same.
-        const from = (name_.check(raw, &buffer) catch return) orelse return;
+        const from = (name_.check(raw, &buffer) catch |err| switch (err) {
+            error.UnsafeName => return,
+        }) orelse return;
         const to = x.names.getKey(path).?;
         if (x.renamed.getPtr(from)) |held| {
             held.* = to;
@@ -420,8 +422,11 @@ const Extraction = struct {
     /// link finds an earlier one's file by it.
     fn forgetName(x: *Extraction, raw: []const u8) void {
         if (!x.choosing) return;
+        // Nor does one find it by a name refused, and nothing was kept under that.
         var buffer: [name_.max_len]u8 = undefined;
-        const from = (name_.check(raw, &buffer) catch return) orelse return;
+        const from = (name_.check(raw, &buffer) catch |err| switch (err) {
+            error.UnsafeName => return,
+        }) orelse return;
         _ = x.renamed.remove(from);
     }
 

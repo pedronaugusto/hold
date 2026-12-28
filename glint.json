@@ -6,6 +6,11 @@
   ],
   "seams": [
     {
+      "file": "src/platform.zig",
+      "rules": ["P007"],
+      "reason": "the system calls std has no name for, each declared as its system documents it and its errno read once: an extended attribute set on an open file, and the next data or hole of one"
+    },
+    {
       "file": "src/pack.zig",
       "rules": ["A009"],
       "reason": "where a directory's files and links are read to be packed: never through a link, each file held to the length its header declared, and each name checked as an extraction checks one"

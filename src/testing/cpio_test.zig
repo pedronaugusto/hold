@@ -114,7 +114,7 @@ test "every kind of entry comes back as it was, in both formats written" {
 }
 
 test "the old binary format reads in either byte order" {
-    for ([_]std.builtin.Endian{ .little, .big }) |order| {
+    for ([_]std.lang.Endian{ .little, .big }) |order| {
         var out: std.Io.Writer.Allocating = .init(gpa);
         defer out.deinit();
         const w = &out.writer;

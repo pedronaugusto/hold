@@ -6,6 +6,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const builtin = @import("builtin");
+const aegis = @import("aegis");
 const airlock = @import("airlock");
 const Entry = @import("Entry.zig");
 const Diagnostic = @import("Diagnostic.zig");
@@ -135,9 +136,9 @@ pub fn packChosen(io: Io, gpa: Allocator, dir: Io.Dir, sink: Sink, options: Opti
     defer gpa.destroy(buffers);
     var p: Packer = .{ .io = io, .gpa = gpa, .sink = sink, .options = options, .buffers = buffers, .names = .init(gpa) };
     defer p.deinit();
-    try p.enter(dir, 0, false);
+    try p.enter(.{ .lent = .of(dir) }, 0);
     while (p.stack.items.len != 0) {
-        const top = &p.stack.items[p.stack.items.len - 1];
+        const top = p.stack.items[p.stack.items.len - 1];
         if (top.next == top.names.len) {
             p.leave();
             continue;
@@ -147,7 +148,8 @@ pub fn packChosen(io: Io, gpa: Allocator, dir: Io.Dir, sink: Sink, options: Opti
         top.next += 1;
         p.path.shrinkRetainingCapacity(top.path_len);
         try p.path.appendSlice(gpa, base);
-        const found = try p.describe(top.dir, base) orelse {
+        const here = top.dir.get();
+        const found = try p.describe(here, base) orelse {
             p.summary.skipped += 1;
             continue;
         };
@@ -156,7 +158,7 @@ pub fn packChosen(io: Io, gpa: Allocator, dir: Io.Dir, sink: Sink, options: Opti
             p.summary.skipped += 1;
             continue;
         };
-        try p.write(top.dir, base, found, chosen);
+        try p.write(here, base, found, chosen);
         p.at += 1;
     }
     switch (sink) {
@@ -181,11 +183,30 @@ const Buffers = struct {
     checked: [name_.max_len + 1]u8,
 };
 
+/// The caller's own directory, or one opened here, and so closed here.
+const Folder = union(enum) {
+    lent: aegis.own.Unowned(Io.Dir),
+    ours: aegis.own.Dir,
+
+    fn get(folder: *Folder) Io.Dir {
+        return switch (folder.*) {
+            .lent => |dir| dir.get(),
+            .ours => |*dir| dir.borrow().*,
+        };
+    }
+
+    fn deinit(folder: *Folder, io: Io) void {
+        switch (folder.*) {
+            .lent => {},
+            .ours => |*dir| dir.deinit(io),
+        }
+    }
+};
+
 /// A directory being written: its names in order, and the next of them.
 const Frame = struct {
-    dir: Io.Dir,
-    /// Opened here, and so closed here: not the caller's own.
-    ours: bool,
+    dir: Folder,
+    /// Holds the names and the frame itself.
     arena: std.heap.ArenaAllocator.State,
     names: []const []const u8,
     next: usize = 0,
@@ -204,7 +225,7 @@ const Packer = struct {
     sink: Sink,
     options: Options,
     buffers: *Buffers,
-    stack: std.ArrayList(Frame) = .empty,
+    stack: std.ArrayList(*Frame) = .empty,
     path: std.ArrayList(u8) = .empty,
     /// The files with more than one name that went in.
     written: std.AutoHashMapUnmanaged(airlock.FileId, Written) = .empty,
@@ -233,16 +254,21 @@ const Packer = struct {
         return e;
     }
 
-    /// Lists `dir`, whose path is `path`'s first `path_len` bytes, and puts
-    /// it on the stack, which closes it where it is `ours`.
-    fn enter(p: *Packer, dir: Io.Dir, path_len: usize, ours: bool) Error!void {
+    /// Lists `folder`, whose path is `path`'s first `path_len` bytes, and
+    /// puts it on the stack, which closes it where it is ours; after an error
+    /// it is still the caller's.
+    fn enter(p: *Packer, folder: Folder, path_len: usize) Error!void {
         var arena: std.heap.ArenaAllocator = .init(p.gpa);
         errdefer arena.deinit();
+        const frame = try arena.allocator().create(Frame);
+        frame.* = .{ .dir = folder, .arena = undefined, .names = undefined, .path_len = path_len };
         var names: std.ArrayList([]const u8) = .empty;
-        var it = dir.iterate();
+        var it = frame.dir.get().iterate();
         while (try it.next(p.io)) |entry| try names.append(arena.allocator(), try arena.allocator().dupe(u8, entry.name));
         std.mem.sortUnstable([]const u8, names.items, {}, before);
-        try p.stack.append(p.gpa, .{ .dir = dir, .ours = ours, .arena = arena.state, .names = names.items, .path_len = path_len });
+        frame.names = names.items;
+        frame.arena = arena.state;
+        try p.stack.append(p.gpa, frame);
     }
 
     /// Byte order, whatever the locale: the order is part of the archive.
@@ -251,8 +277,9 @@ const Packer = struct {
     }
 
     fn leave(p: *Packer) void {
-        var frame = p.stack.pop().?;
-        if (frame.ours) frame.dir.close(p.io);
+        const frame = p.stack.pop().?;
+        frame.dir.deinit(p.io);
+        // The frame is in it.
         frame.arena.promote(p.gpa).deinit();
     }
 
@@ -324,7 +351,7 @@ const Packer = struct {
                 }
                 const below = try dir.openDir(p.io, base, .{ .iterate = true, .follow_symlinks = false });
                 errdefer below.close(p.io);
-                try p.enter(below, p.path.items.len, true);
+                try p.enter(.{ .ours = .init(below) }, p.path.items.len);
             },
             .symlink => {
                 if (name == null) return p.fail(.unsafe_name, error.UnsafeName);

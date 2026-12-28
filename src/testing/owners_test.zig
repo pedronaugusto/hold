@@ -48,7 +48,7 @@ test "an owner is given before the permissions, so those asked for are those the
         .{ .entry = .{ .name = "d", .kind = .directory, .mode = 0o2750, .uid = ids.uid, .gid = ids.gid } },
         .{ .entry = .{ .name = "d/run", .mode = 0o4755, .uid = ids.uid, .gid = ids.gid }, .contents = "run" },
         .{ .entry = .{ .name = "d/link", .kind = .symlink, .link = "run", .uid = ids.uid, .gid = ids.gid } },
-        .{ .entry = .{ .name = "plain", .mode = 0o4777, .uid = ids.uid }, .contents = "plain" },
+        .{ .entry = .{ .name = "plain", .mode = 0o4777, .uid = ids.uid, .gid = ids.gid }, .contents = "plain" },
     };
     _ = try extract(tmp.dir, &items, .{ .owners = .ids, .mode = .exact_unsafe });
     try std.testing.expectEqual(@as(u32, 0o4755), (try tmp.dir.statFile(io, "d/run", .{})).permissions.toMode() & 0o7777);

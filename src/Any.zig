@@ -111,7 +111,9 @@ pub const Archive = union(enum) {
     cpio: *CpioReader,
 };
 
-const Opened = union(enum) {
+/// The archive's reader, whichever it is: the type of an `Any`'s private
+/// `opened`.
+pub const Opened = union(enum) {
     none,
     tar: TarReader,
     zip: ZipArchive,
@@ -270,8 +272,9 @@ fn peekHead(r: *Io.Reader) error{ReadFailed}![]const u8 {
     };
 }
 
-/// A decoder's bytes, counted against the most there may be.
-const Decoded = struct {
+/// A decoder's bytes, counted against the most there may be: the type of an
+/// `Any`'s private `decoded`.
+pub const Decoded = struct {
     interface: Io.Reader,
     inner: *Io.Reader,
     limit: ?Limits.Bytes,
