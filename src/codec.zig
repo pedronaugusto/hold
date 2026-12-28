@@ -400,10 +400,9 @@ pub const Encoder = struct {
         switch (method) {
             .stored => {},
             .deflate => {
-                const level: u4 = @intCast(std.math.clamp(options.level orelse 6, 0, 12));
                 e.staging = try gpa.alloc(u8, staging_len);
                 errdefer gpa.free(e.staging);
-                const engine = warp.Deflate.init(gpa, .{ .level = level, .container = .raw }) catch |err| switch (err) {
+                const engine = warp.Deflate.init(gpa, deflateOptions(options)) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.InvalidOptions => aegis.assert.never("the default window and hash bits are valid"),
                 };
@@ -411,10 +410,9 @@ pub const Encoder = struct {
                 e.state.deflate.writer = warp.Deflate.Writer.init(&e.state.deflate.engine, output, e.staging) catch aegis.assert.never("the 16 KiB stage is past the writer's least");
             },
             .zstd => {
-                const level = std.math.clamp(options.level orelse warp.zstd.default_level, warp.zstd.min_level, warp.zstd.max_level);
                 e.staging = try gpa.alloc(u8, staging_len);
                 errdefer gpa.free(e.staging);
-                e.state = .{ .zstd = .{ .engine = try .init(gpa, .{ .level = level, .pledged_size = pledged }), .writer = undefined } };
+                e.state = .{ .zstd = .{ .engine = try .init(gpa, zstdOptions(options)), .writer = undefined } };
                 e.state.zstd.writer = .init(&e.state.zstd.engine, output, e.staging);
             },
             .lzma => {
@@ -437,6 +435,40 @@ pub const Encoder = struct {
             },
             else => return error.UnsupportedMethod,
         }
+    }
+
+    /// The bytes `init` allocates, and near it for xz; none for a method it
+    /// refuses.
+    pub fn memory(coder: Coder, options: Options) u64 {
+        const method = switch (coder) {
+            .method => |m| m,
+            .lzma => |l| return lzmaMemory(options.level, l.dictionary),
+            .lzma2 => |l| return lzmaMemory(options.level, l.dictionary),
+            .filter, .gzip, .lz4 => return 0,
+        };
+        return switch (method) {
+            .deflate => staging_len +| warp.Deflate.memory(deflateOptions(options)),
+            .zstd => staging_len +| warp.zstd.Compress.memory(zstdOptions(options)),
+            .lzma, .xz => lzmaMemory(options.level, lzmaOptions(options.level, options.size).dictionary),
+            else => 0,
+        };
+    }
+
+    fn lzmaMemory(level: ?i32, dictionary: u32) u64 {
+        var o = lzmaOptions(level, null);
+        o.dictionary = dictionary;
+        return staging_len +| warp.lzma.Compress.memory(.{ .lzma = o });
+    }
+
+    fn deflateOptions(options: Encoder.Options) warp.Deflate.Options {
+        return .{ .level = @intCast(std.math.clamp(options.level orelse 6, 0, 12)), .container = .raw }; // safe: from 0 to 12
+    }
+
+    fn zstdOptions(options: Encoder.Options) warp.zstd.Compress.Options {
+        return .{
+            .level = std.math.clamp(options.level orelse warp.zstd.default_level, warp.zstd.min_level, warp.zstd.max_level),
+            .pledged_size = if (options.size) |n| .fromRaw(n) else null,
+        };
     }
 
     fn initLzma(e: *Encoder, options: warp.lzma.Compress.Options) EncodeError!void {

@@ -41,6 +41,9 @@ follow [Semantic Versioning](https://semver.org/).
 - `sevenz.Writer` writes 7z archives into a file or memory: files in solid folders of up to `Options.solid` bytes, by
   LZMA2, LZMA, zstd, DEFLATE or stored, and a compressed header. `pack` writes into one as into the others.
 
+- `zip.Parallel` compresses a zip's entries side by side in the caller's `Io`, within `Options.memory`, and writes them
+  in order: the archive is the same whatever runs them. `pack` writes through it as `.zip_parallel`.
+
 - `zip.Append` adds entries to a zip on disk. The old archive is never written into: a new one, cloned from it where the
   filesystem can, takes its name when it is whole. An entry of an old one's name replaces it.
 

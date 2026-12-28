@@ -242,42 +242,54 @@ pub fn beginRaw(w: *Writer, h: Header, declared: Raw) BeginError!*Io.Writer {
 /// An entry whose contents are in memory: no data descriptor, and stored
 /// instead when `store_if_larger` finds compressing gains nothing.
 pub fn add(w: *Writer, h: Header, bytes: []const u8) (BeginError || EndError)!void {
-    var header = h;
     const contents = if (h.entry.kind == .symlink and bytes.len == 0) h.entry.link else bytes;
-    header.size = contents.len;
+    // Compressed into memory first: the local header knows every size.
+    var squeezed: Io.Writer.Allocating = .init(w.gpa);
+    defer squeezed.deinit();
+    const done = compress(w.gpa, h, contents, &squeezed.writer) catch |e| return switch (e) {
+        error.WriteFailed, error.OutOfMemory => error.OutOfMemory,
+        error.UnsupportedMethod => error.UnsupportedMethod,
+    };
+    return w.place(h, contents.len, done);
+}
+
+/// Private: an entry's contents as they are stored, and by which method.
+pub const Compressed = struct { method: Method, crc: u32, data: []const u8 };
+/// Private: what `compress` fails with; `WriteFailed` is `out` full.
+pub const CompressError = codec.EncodeError || error{WriteFailed};
+
+/// Private, and `zip.Parallel`'s: `contents` as `add` stores them, into `out`
+/// where they are compressed. The result is `out`'s bytes, or `contents`. It
+/// touches no writer, so it may run beside others.
+pub fn compress(gpa: Allocator, h: Header, contents: []const u8, out: *Io.Writer) CompressError!Compressed {
     const crc = warp.crc32(0, contents);
     // A link's target is stored, as every writer stores it: it gains
     // nothing compressed, and libarchive reads a target only stored or
     // deflated.
-    if (header.method == .stored or contents.len == 0 or h.entry.kind != .file) {
-        header.method = .stored;
-        return w.place(header, crc, contents.len, contents);
-    }
-    // Compressed into memory first: the local header knows every size.
-    var squeezed: Io.Writer.Allocating = .init(w.gpa);
-    defer squeezed.deinit();
+    if (h.method == .stored or contents.len == 0 or h.entry.kind != .file) return .{ .method = .stored, .crc = crc, .data = contents };
     var enc: codec.Encoder = undefined;
-    try enc.init(w.gpa, .{ .method = header.method }, &squeezed.writer, .{ .level = h.level, .size = contents.len });
+    try enc.init(gpa, .{ .method = h.method }, out, .{ .level = h.level, .size = contents.len });
     defer enc.deinit();
-    enc.start() catch return error.OutOfMemory;
-    enc.writer().writeAll(contents) catch return error.OutOfMemory;
-    enc.finish() catch return error.OutOfMemory;
-    var data: []const u8 = squeezed.written();
-    if (h.store_if_larger and data.len >= contents.len) {
-        header.method = .stored;
-        data = contents;
-    }
-    return w.place(header, crc, contents.len, data);
+    try enc.start();
+    try enc.writer().writeAll(contents);
+    try enc.finish();
+    const data = out.buffered();
+    if (h.store_if_larger and data.len >= contents.len) return .{ .method = .stored, .crc = crc, .data = contents };
+    return .{ .method = h.method, .crc = crc, .data = data };
 }
 
-/// An entry whose header knows all of it: `data` is its contents, `size`
-/// bytes long before the header's method compressed them.
-fn place(w: *Writer, h: Header, crc: u32, size: u64, data: []const u8) (BeginError || EndError)!void {
+/// Private, and `zip.Parallel`'s: an entry whose header knows all of it, its
+/// contents `size` bytes long before they were compressed.
+pub fn place(w: *Writer, header: Header, size: u64, done: Compressed) (BeginError || EndError)!void {
     if (w.current != null) return error.EntryOpen;
+    var h = header;
+    h.method = done.method;
+    h.size = size;
+    const data = done.data;
     const sealed = try w.makeSealer(h);
     defer w.releaseSealer();
     const extra: u64 = if (sealed) aes.overhead(@backingInt(h.encryption.?.strength)) else 0;
-    try w.start(h, null, .{ .crc = crc, .size = size, .compressed = data.len + extra });
+    try w.start(h, null, .{ .crc = done.crc, .size = size, .compressed = data.len + extra });
     if (w.sealer) |sealer| {
         w.counter.buffer = &w.counter_buffer;
         w.counter.end = 0;
@@ -291,7 +303,7 @@ fn place(w: *Writer, h: Header, crc: u32, size: u64, data: []const u8) (BeginErr
         w.current.?.compressed = data.len;
     }
     w.current.?.size = size;
-    w.current.?.crc = .{ .value = crc };
+    w.current.?.crc = .{ .value = done.crc };
     return w.close();
 }
 

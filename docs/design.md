@@ -60,11 +60,12 @@ changes while it is read is an error: its header is already written. Owners are 
 unless asked for, and one `mtime` for all may replace the files' own.
 
 **zip, in parallel.** An entry's compressed bytes depend on its contents and its header alone.
-`zip.Writer.addAll` therefore compresses entries each in a task of the caller's `Io` and writes
-them in the caller's order: the bytes are those of adding them in turn, however many tasks run,
-and none at all where the `Io` has no concurrency. What is in flight is held within `memory`.
-An entry that does not fit in it alone is compressed as it is written, in its turn; which
-entries those are depends on their sizes and `memory`, never on timing.
+`zip.Parallel` therefore compresses entries each in a task of the caller's `Io` and writes
+them in the caller's order: the archive is the same however many tasks run, and where the `Io`
+has none. No task waits for another, so they are `Io.async`: an `Io` that is busy runs one in
+the caller. What is in flight, encoders included, is counted before it begins and held within
+`memory`. An entry that does not fit in it alone is compressed as it is written, in its turn;
+which entries those are depends on their sizes and `memory`, never on timing.
 
 **zip, appended to.** `zip.Append` writes a new file beside the old one: the old archive's
 bytes up to its central directory (a clone where the filesystem shares blocks), the new

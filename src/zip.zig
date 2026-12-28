@@ -8,6 +8,8 @@ pub const Archive = @import("zip/Archive.zig");
 pub const Stream = @import("zip/Stream.zig");
 /// Writes an archive.
 pub const Writer = @import("zip/Writer.zig");
+/// Writes entries that are compressed side by side.
+pub const Parallel = @import("zip/Parallel.zig");
 /// Adds entries to an archive on disk.
 pub const Append = @import("zip/Append.zig");
 /// An entry as zip describes it.

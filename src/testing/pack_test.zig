@@ -8,7 +8,7 @@ const hold = @import("../hold.zig");
 const gpa = std.testing.allocator;
 const io = std.testing.io;
 
-const Format = enum { tar, zip, sevenz };
+const Format = enum { tar, zip, zip_parallel, sevenz };
 
 fn packTree(a: std.mem.Allocator, dir: std.Io.Dir, format: Format, options: hold.Pack.Options, chooser: anytype, summary: *hold.Pack.Summary) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(a);
@@ -23,6 +23,17 @@ fn packTree(a: std.mem.Allocator, dir: std.Io.Dir, format: Format, options: hold
             var w: hold.zip.Writer = .init(a, &out.writer, .{});
             defer w.deinit();
             summary.* = try hold.packChosen(io, a, dir, .{ .zip = &w }, options, chooser);
+            try w.finish("");
+        },
+        .zip_parallel => {
+            var w: hold.zip.Writer = .init(a, &out.writer, .{});
+            defer w.deinit();
+            // Without tasks where the allocator is one that fails on purpose,
+            // and not for several.
+            var alone: std.Io.Threaded = .init_single_threaded;
+            var q: hold.zip.Parallel = .init(&w, if (a.vtable == gpa.vtable) io else alone.io(), .{ .memory = .literal("1MiB") });
+            defer q.deinit();
+            summary.* = try hold.packChosen(io, a, dir, .{ .zip_parallel = &q }, options, chooser);
             try w.finish("");
         },
         .sevenz => {

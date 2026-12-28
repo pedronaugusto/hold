@@ -12,6 +12,7 @@ const Diagnostic = @import("Diagnostic.zig");
 const name_ = @import("name.zig");
 const TarWriter = @import("tar/Writer.zig");
 const ZipWriter = @import("zip/Writer.zig");
+const ZipParallel = @import("zip/Parallel.zig");
 const SevenzWriter = @import("sevenz/Writer.zig");
 
 /// The archive written into. It stays open: other entries may go before
@@ -19,6 +20,10 @@ const SevenzWriter = @import("sevenz/Writer.zig");
 pub const Sink = union(enum) {
     tar: *TarWriter,
     zip: *ZipWriter,
+    /// The same zip, its files compressed side by side: each that fits in
+    /// `zip.Parallel.Options.memory` is read whole and compressed in a task.
+    /// All are written when the packing is done.
+    zip_parallel: *ZipParallel,
     sevenz: *SevenzWriter,
 };
 
@@ -142,6 +147,10 @@ pub fn packChosen(io: Io, gpa: Allocator, dir: Io.Dir, sink: Sink, options: Opti
         };
         try p.write(top.dir, base, found, chosen);
         p.at += 1;
+    }
+    switch (sink) {
+        .zip_parallel => |q| try q.drain(),
+        .tar, .zip, .sevenz => {},
     }
     return p.summary;
 }
@@ -372,18 +381,17 @@ const Packer = struct {
                 try w.end();
             },
             .zip => |w| {
-                const encryption = p.options.encryption;
-                const r = contents orelse return w.add(.{ .entry = e, .encryption = encryption }, "");
-                if (e.size == 0) {
-                    // Its sizes in its header, as a forward reader needs a
-                    // stored entry's: nothing is copied, only the end seen.
-                    var nowhere: Io.Writer = .failing;
-                    try p.copy(r, &nowhere, 0);
-                    return w.add(.{ .entry = e, .encryption = encryption }, "");
-                }
-                const out = try w.begin(.{ .entry = e, .size = e.size, .level = p.options.level, .method = p.options.method, .encryption = encryption });
-                try p.copy(r, out, e.size);
-                try w.end();
+                const h = p.zipHeader(e);
+                if (try p.empty(contents, e.size)) return w.add(h, "");
+                try p.stream(w, h, contents.?);
+            },
+            .zip_parallel => |q| {
+                const h = p.zipHeader(e);
+                if (try p.empty(contents, e.size)) return q.add(h, "");
+                const room = try q.room(h) orelse return p.stream(q.writer, h, contents.?);
+                var into: Io.Writer = .fixed(room);
+                try p.copy(contents.?, &into, e.size);
+                q.start();
             },
             .sevenz => |w| {
                 const out = try w.begin(.{ .entry = e, .size = if (e.kind == .symlink) e.link.len else e.size });
@@ -395,6 +403,27 @@ const Packer = struct {
                 try w.end();
             },
         }
+    }
+
+    fn zipHeader(p: *const Packer, e: Entry) ZipWriter.Header {
+        return .{ .entry = e, .size = e.size, .level = p.options.level, .method = p.options.method, .encryption = p.options.encryption };
+    }
+
+    /// Whether an entry has no contents to compress. A file is seen to have
+    /// none: its sizes go in its header, as a forward reader needs a stored
+    /// entry's.
+    fn empty(p: *Packer, contents: ?*Io.File.Reader, size: u64) Error!bool {
+        const r = contents orelse return true;
+        if (size != 0) return false;
+        var nowhere: Io.Writer = .failing;
+        try p.copy(r, &nowhere, 0);
+        return true;
+    }
+
+    fn stream(p: *Packer, w: *ZipWriter, h: ZipWriter.Header, contents: *Io.File.Reader) Error!void {
+        const out = try w.begin(h);
+        try p.copy(contents, out, h.entry.size);
+        try w.end();
     }
 
     /// Exactly `size` bytes, and the file's end after them.

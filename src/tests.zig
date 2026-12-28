@@ -15,6 +15,7 @@ test {
     _ = @import("zip/Archive.zig");
     _ = @import("zip/Stream.zig");
     _ = @import("zip/Writer.zig");
+    _ = @import("zip/Parallel.zig");
     _ = @import("zip/Append.zig");
     _ = @import("zip/aes.zig");
     _ = @import("zip/zipcrypto.zig");
@@ -27,6 +28,7 @@ test {
     _ = @import("testing/tar_test.zig");
     _ = @import("testing/zip_test.zig");
     _ = @import("testing/encryption_test.zig");
+    _ = @import("testing/parallel_test.zig");
     _ = @import("testing/append_test.zig");
     _ = @import("name.zig");
     _ = @import("Walk.zig");

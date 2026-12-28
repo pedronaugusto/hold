@@ -127,7 +127,9 @@ hostile-input rules.
   nothing and authenticates nothing. PKWARE's strong encryption and AES-192
   are refused by name.
   Methods: stored, DEFLATE, zstd, LZMA and xz both ways; Deflate64 and bzip2
-  read. PPMd is refused by name. A name without the UTF-8 flag is UTF-8 when it is
+  read. PPMd is refused by name. `hold.zip.Parallel` compresses entries side
+  by side within a bound on memory, and the archive is the same however many
+  tasks do it. A name without the UTF-8 flag is UTF-8 when it is
   well formed, code page 437 decoded when an MS-DOS host wrote it, and its
   bytes otherwise.
 - **7z**: read: encoded headers, solid folders of chained coders, empty
