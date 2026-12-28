@@ -489,7 +489,8 @@ const Packer = struct {
             };
             if (start >= size) break;
             const end = switch (platform.seek(f.handle, .hole, start)) {
-                .at => |n| @min(n, size),
+                // In whole blocks, as an archive's runs are.
+                .at => |n| @min(n +| (start -% n) % 512, size),
                 .none => size,
                 .unknown => return false,
             };

@@ -237,8 +237,8 @@ fn writeSevenz(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, out: *std.Io
 /// A file of a megabyte with holes before, between and after its data.
 fn writeSparse(io: std.Io, dir: std.Io.Dir, out: *std.Io.Writer) !void {
     const name = "sparse.tar";
-    const runs = [_]hold.tar.Writer.Segment{ .{ .offset = 64 * 1024, .len = 5 }, .{ .offset = 512 * 1024, .len = 6 } };
-    const data = "firstsecond";
+    const runs = [_]hold.tar.Writer.Segment{ .{ .offset = 64 * 1024, .len = 512 }, .{ .offset = 512 * 1024, .len = 6 } };
+    const data = "first" ++ @as([507]u8, @splat(0)) ++ "second";
     var whole: [1 << 20]u8 = @splat(0);
     whole[64 * 1024 ..][0..5].* = "first".*;
     whole[512 * 1024 ..][0..6].* = "second".*;

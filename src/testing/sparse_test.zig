@@ -50,11 +50,16 @@ test "a sparse file is written as its list of runs and their bytes" {
 
 test "a sparse file reads back whole, whatever its runs" {
     const long = @as([150]u8, @splat('n'));
+    const a: [512]u8 = @splat('a');
+    const b: [512]u8 = @splat('b');
+    const hole: [512]u8 = @splat(0);
     const Case = struct { size: u64, runs: []const Segment, bytes: []const u8, want: []const u8 };
     for ([_]Case{
         .{ .size = 8, .runs = &.{.{ .offset = 2, .len = 4 }}, .bytes = "data", .want = "\x00\x00data\x00\x00" },
         .{ .size = 4, .runs = &.{.{ .offset = 0, .len = 4 }}, .bytes = "data", .want = "data" },
-        .{ .size = 6, .runs = &.{ .{ .offset = 0, .len = 1 }, .{ .offset = 1, .len = 1 }, .{ .offset = 5, .len = 1 } }, .bytes = "abc", .want = "ab\x00\x00\x00c" },
+        .{ .size = 1537, .runs = &.{ .{ .offset = 0, .len = 512 }, .{ .offset = 512, .len = 512 }, .{ .offset = 1536, .len = 1 } }, .bytes = &(a ++ b ++ "c".*), .want = &(a ++ b ++ hole ++ "c".*) },
+        // An empty run holds no data, wherever it stands.
+        .{ .size = 8, .runs = &.{ .{ .offset = 0, .len = 0 }, .{ .offset = 2, .len = 4 }, .{ .offset = 7, .len = 0 } }, .bytes = "data", .want = "\x00\x00data\x00\x00" },
         .{ .size = 3, .runs = &.{}, .bytes = "", .want = "\x00\x00\x00" },
         .{ .size = 0, .runs = &.{}, .bytes = "", .want = "" },
     }) |case| {
@@ -66,13 +71,13 @@ test "a sparse file reads back whole, whatever its runs" {
         const e = (try r.next()).?;
         try std.testing.expectEqualStrings(&long, e.name);
         try std.testing.expectEqual(case.size, e.size);
-        var buffer: [16]u8 = undefined;
+        var buffer: [1600]u8 = undefined;
         try std.testing.expectEqualStrings(case.want, buffer[0..try r.contents().readSliceShort(&buffer)]);
         try std.testing.expectEqual(null, try r.next());
     }
 }
 
-test "runs that are out of order, share a byte or pass the file's end are refused, and nothing is written" {
+test "runs that are out of order, share a byte, pass the file's end or end inside a block before the last are refused, and nothing is written" {
     const max = std.math.maxInt(u64);
     for ([_]struct { hold.Entry, []const Segment, hold.tar.Writer.Format }{
         .{ .{ .name = "a", .size = 10 }, &.{ .{ .offset = 4, .len = 2 }, .{ .offset = 0, .len = 2 } }, .pax },
@@ -81,6 +86,8 @@ test "runs that are out of order, share a byte or pass the file's end are refuse
         .{ .{ .name = "a", .size = 10 }, &.{.{ .offset = 11, .len = 0 }}, .pax },
         .{ .{ .name = "a", .size = 10 }, &.{.{ .offset = 1, .len = max }}, .pax },
         .{ .{ .name = "a", .size = max }, &.{.{ .offset = 0, .len = max }}, .pax },
+        .{ .{ .name = "a", .size = 10 }, &.{ .{ .offset = 0, .len = 1 }, .{ .offset = 5, .len = 1 } }, .pax },
+        .{ .{ .name = "a", .size = 4096 }, &.{ .{ .offset = 0, .len = 512 }, .{ .offset = 1024, .len = 511 }, .{ .offset = 2048, .len = 512 } }, .pax },
         .{ .{ .name = "a", .kind = .directory }, &.{}, .pax },
         .{ .{ .name = "a", .size = 10 }, &.{}, .gnu },
         .{ .{ .name = "a", .size = 10 }, &.{}, .ustar },

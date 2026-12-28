@@ -31,7 +31,7 @@ follow [Semantic Versioning](https://semver.org/).
 - `tar.Writer.Header.sparse` writes a file with holes as its runs of data, in GNU's pax format 1.0. Extraction leaves a
   sparse entry's holes as holes, where it wrote their zeros, and counts them against `Extract.Options.total` as before.
   `Pack.Options.sparse` packs files so, where the filesystem says where their holes are. `Walk.segments` gives an
-  entry's runs.
+  entry's runs. Every run but the last is whole blocks of 512 bytes, as GNU tar reads them; `begin` refuses others.
 - `ar` reads and writes ar archives: static libraries and Debian packages, with GNU's long names or BSD's. The index of
   symbols is passed over.
 - `cpio` reads and writes cpio archives: the new ASCII format, with or without checksums when read, and the portable one;

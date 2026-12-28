@@ -55,9 +55,12 @@ pub const Header = struct {
     exact_times: bool = false,
     /// pax only: the runs of data of a file with holes, in order and apart.
     /// `entry.size` is then the size of the file, holes and all, and its
-    /// contents are the runs' bytes alone, one after another. It is written as
-    /// GNU's pax format 1.0, the runs listed before the data, so a reader that
-    /// knows no sparse files unpacks the list and the data and loses nothing.
+    /// contents are the runs' bytes alone, one after another. Every run with
+    /// data but the last is whole blocks of 512 bytes long, as GNU tar reads
+    /// each from the start of a block; a file system's own runs are. It is
+    /// written as GNU's pax format 1.0, the runs listed before the data, so a
+    /// reader that knows no sparse files unpacks the list and the data and
+    /// loses nothing.
     sparse: ?[]const Segment = null,
 };
 
@@ -88,7 +91,8 @@ pub const BeginError = error{
     /// outside pax, whose readers alone look for them. Or the entry is a file
     /// whose name ends in `/`, which readers take for a directory; or its
     /// `sparse` runs are out of order, touch the same byte, go past its size,
-    /// or are of what is no file. Nothing was written.
+    /// have one before the last that is no whole blocks, or are of what is no
+    /// file. Nothing was written.
     Unrepresentable,
     WriteFailed,
 };
@@ -181,6 +185,8 @@ const Map = struct {
         var at: u64 = 0;
         for (runs) |run| {
             if (run.offset < at or run.offset > e.size or run.len > e.size - run.offset) return error.Unrepresentable;
+            // GNU tar goes on to the next block for the next run's data.
+            if (run.len != 0 and m.data % header.block_len != 0) return error.Unrepresentable;
             at = run.offset + run.len;
             m.data += run.len;
             m.len += lineLen(run.offset) + lineLen(run.len);
