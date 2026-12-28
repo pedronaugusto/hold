@@ -3,5 +3,17 @@
   "rules": [
     {"id": "A004", "level": "gate"},
     {"id": "P003", "level": "gate"}
+  ],
+  "seams": [
+    {
+      "file": "src/pack.zig",
+      "rules": ["A009"],
+      "reason": "where a directory's files and links are read to be packed: never through a link, each file held to the length its header declared, and each name checked as an extraction checks one"
+    },
+    {
+      "file": "src/zip/Append.zig",
+      "rules": ["A009"],
+      "reason": "where the archive appended to is opened, never through a link: its directory is read by zip.Archive, which checks it, and its bytes are copied as they are"
+    }
   ]
 }

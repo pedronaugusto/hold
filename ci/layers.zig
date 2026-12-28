@@ -14,19 +14,32 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/source.zig",
         "src/Bounded.zig",
         "src/Checked.zig",
+        "src/Exact.zig",
         "src/codec.zig",
+        "src/platform.zig",
     } },
     .{ .name = "tar fields", .patterns = &.{
         "src/tar/header.zig",
         "src/tar/pax.zig",
     } },
+    .{ .name = "ar and cpio fields", .patterns = &.{
+        "src/ar/header.zig",
+        "src/cpio/header.zig",
+    } },
     .{ .name = "tar", .patterns = &.{
         "src/tar/Reader.zig",
         "src/tar/Writer.zig",
     } },
+    .{ .name = "ar and cpio", .patterns = &.{
+        "src/ar/Reader.zig",
+        "src/ar/Writer.zig",
+        "src/cpio/Reader.zig",
+        "src/cpio/Writer.zig",
+    } },
     .{ .name = "zip records", .patterns = &.{
         "src/zip/format.zig",
         "src/zip/aes.zig",
+        "src/zip/zipcrypto.zig",
     } },
     .{ .name = "zip entries", .patterns = &.{"src/zip/Record.zig"} },
     .{ .name = "zip", .patterns = &.{
@@ -34,17 +47,29 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/zip/Stream.zig",
         "src/zip/Writer.zig",
     } },
+    .{ .name = "zip on disk and side by side", .patterns = &.{
+        "src/zip/Append.zig",
+        "src/zip/Parallel.zig",
+    } },
     .{ .name = "7z header", .patterns = &.{
         "src/sevenz/header.zig",
         "src/sevenz/aes.zig",
     } },
     .{ .name = "7z", .patterns = &.{"src/sevenz/Archive.zig"} },
+    .{ .name = "7z writing", .patterns = &.{"src/sevenz/Writer.zig"} },
     .{ .name = "formats", .patterns = &.{
         "src/tar.zig",
         "src/zip.zig",
         "src/sevenz.zig",
+        "src/ar.zig",
+        "src/cpio.zig",
     } },
-    .{ .name = "extraction", .patterns = &.{"src/extract.zig"} },
+    .{ .name = "opening by content", .patterns = &.{"src/Any.zig"} },
+    .{ .name = "entries of any archive", .patterns = &.{"src/Walk.zig"} },
+    .{ .name = "extraction and packing", .patterns = &.{
+        "src/extract.zig",
+        "src/pack.zig",
+    } },
     .{ .name = "public", .patterns = &.{"src/hold.zig"} },
 };
 

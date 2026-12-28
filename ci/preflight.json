@@ -13,6 +13,27 @@
       "imports": [
         "hold"
       ]
+    },
+    "zig build docs -- extract": {
+      "source": "examples/usage.zig",
+      "region": "extract",
+      "imports": [
+        "hold"
+      ]
+    },
+    "zig build docs -- pack": {
+      "source": "examples/usage.zig",
+      "region": "pack",
+      "imports": [
+        "hold"
+      ]
+    },
+    "zig build docs -- append": {
+      "source": "examples/usage.zig",
+      "region": "append",
+      "imports": [
+        "hold"
+      ]
     }
   }
 }
