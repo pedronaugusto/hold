@@ -38,7 +38,6 @@ follow [Semantic Versioning](https://semver.org/).
   formats, and `pack` writes a cpio.
 - `Walk`: an opened archive's entries one at a time, whatever its format, each one's contents opened only when asked
   for.
-
 - `Any` opens an archive by what it holds, from a file, memory or a pipe: `detect` tells the format from the first
   bytes, and a tar, ar or cpio inside gzip, bzip2, xz, zstd or lz4 is decoded on the way, to no more than
   `Options.decoded` bytes.
@@ -71,6 +70,12 @@ follow [Semantic Versioning](https://semver.org/).
 
 - An entry whose name is refused is refused before its contents are opened: `error.UnsafeName` where the same entry
   also lacked its password or its method gave that error first.
+
+### Fixed
+
+- A `std.Io.Reader`, a file's among them, streams into the writer `zip.Writer.begin` returns: that had no buffer, which
+  std's readers stop the program for. Contents past the header's `size` may so be told by `zip.Writer.end`
+  (`error.TooLong`) and not by the write.
 
 ## [0.3.1] - 2026-12-27
 

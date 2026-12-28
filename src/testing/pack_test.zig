@@ -243,6 +243,51 @@ test "a directory not chosen is not entered, a chosen name is checked, and the a
     }
 }
 
+test "a file streams into a zip's and a 7z's entry through a reader of any buffer" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const text: [50_000]u8 = @splat('s');
+    try tmp.dir.writeFile(io, .{ .sub_path = "f", .data = &text });
+    const f = try tmp.dir.openFile(io, "f", .{});
+    defer f.close(io);
+    for ([_]usize{ 0, 1, 512 }) |len| {
+        var buffer: [512]u8 = undefined;
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+        defer zw.deinit();
+        var from = f.reader(io, buffer[0..len]);
+        _ = try from.interface.streamRemaining(try zw.begin(.{ .entry = .{ .name = "f" } }));
+        try zw.end();
+        try zw.finish("");
+        try expectContents(&text, out.written());
+
+        var packed_out: std.Io.Writer.Allocating = .init(gpa);
+        defer packed_out.deinit();
+        var w: hold.sevenz.Writer = .init(gpa, .{ .memory = &packed_out }, .{ .method = .deflate });
+        defer w.deinit();
+        var again = f.reader(io, buffer[0..len]);
+        _ = try again.interface.streamRemaining(try w.begin(.{ .entry = .{ .name = "f" } }));
+        try w.end();
+        try w.finish();
+        try expectContents(&text, packed_out.written());
+    }
+}
+
+/// The contents of an archive's one entry.
+fn expectContents(want: []const u8, bytes: []const u8) !void {
+    var any: hold.Any = undefined;
+    try any.open(io, gpa, .{ .memory = bytes }, .{});
+    defer any.deinit();
+    var walk: hold.Walk = .init(.{ .any = &any }, .{});
+    defer walk.deinit();
+    _ = (try walk.next()).?;
+    const got = try (try walk.contents()).allocRemaining(gpa, .unlimited);
+    defer gpa.free(got);
+    try std.testing.expectEqualSlices(u8, want, got);
+    try std.testing.expectEqual(@as(?hold.Walk.Item, null), try walk.next());
+}
+
 test "memory running out anywhere in a packing is told, and nothing leaks" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();

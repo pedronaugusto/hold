@@ -133,8 +133,10 @@ sealer: ?*aes.Writer = null,
 /// are staged (warp's encoders write into a writer's buffer).
 counter: Io.Writer,
 counter_buffer: [16 * 1024]u8 = undefined,
-/// Private: the contents, hashed and counted on their way in.
+/// Private: the contents, hashed and counted on their way in, and where
+/// they are staged: std's readers stream into a writer's buffer.
 front: Io.Writer,
+front_buffer: [16 * 1024]u8 = undefined,
 failure: ?ContentsError = null,
 finished: bool = false,
 
@@ -195,7 +197,7 @@ pub fn init(gpa: Allocator, output: *Io.Writer, options: Options) Writer {
         .output = output,
         .options = options,
         .counter = .{ .vtable = &.{ .drain = drainCounter }, .buffer = &.{} },
-        .front = .{ .vtable = &.{ .drain = drainFront, .flush = flushFront }, .buffer = &.{} },
+        .front = .{ .vtable = &.{ .drain = drainFront }, .buffer = &.{} },
     };
 }
 
@@ -207,7 +209,8 @@ pub fn deinit(w: *Writer) void {
 }
 
 /// Writes the entry's local header; its contents follow through the
-/// writer returned, then `end`. A symbolic link's contents are its target.
+/// writer returned, then `end`, which also tells what was wrong with the
+/// last of them. A symbolic link's contents are its target.
 pub fn begin(w: *Writer, h: Header) BeginError!*Io.Writer {
     if (w.current != null) return error.EntryOpen;
     w.counter.buffer = &w.counter_buffer;
@@ -225,6 +228,8 @@ pub fn begin(w: *Writer, h: Header) BeginError!*Io.Writer {
     try w.start(h, null, null);
     if (w.sealer) |sealer| try sealer.start();
     try w.encoder.?.start();
+    w.front.buffer = &w.front_buffer;
+    w.front.end = 0;
     return &w.front;
 }
 
@@ -686,6 +691,8 @@ fn drainFront(io_w: *Io.Writer, data: []const []const u8, splat: usize) Io.Write
     const w: *Writer = @alignCast(@fieldParentPtr("front", io_w)); // safe: the vtable is installed only on a Writer's front
     const cur = &w.current.?;
     const sink = w.encoder.?.writer();
+    try w.hashed(cur, sink, io_w.buffered());
+    io_w.end = 0;
     var n: usize = 0;
     for (data[0 .. data.len - 1]) |bytes| {
         try w.hashed(cur, sink, bytes);
@@ -704,8 +711,4 @@ fn hashed(w: *Writer, cur: *Current, sink: *Io.Writer, bytes: []const u8) Io.Wri
     cur.crc.update(bytes);
     cur.size += bytes.len;
     try sink.writeAll(bytes);
-}
-
-fn flushFront(io_w: *Io.Writer) Io.Writer.Error!void {
-    _ = io_w;
 }

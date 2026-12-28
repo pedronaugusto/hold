@@ -92,8 +92,10 @@ current: ?Current = null,
 /// staged (warp's encoders write into a writer's buffer).
 counter: Io.Writer,
 counter_buffer: [16 * 1024]u8 = undefined,
-/// Private: the contents, hashed and counted on their way in.
+/// Private: the contents, hashed and counted on their way in, and where
+/// they are staged: std's readers stream into a writer's buffer.
 front: Io.Writer,
+front_buffer: [16 * 1024]u8 = undefined,
 failure: ?ContentsError = null,
 finished: bool = false,
 
@@ -157,7 +159,7 @@ pub fn init(gpa: Allocator, output: Output, options: Options) Writer {
         .output = output,
         .options = options,
         .counter = .{ .vtable = &.{ .drain = drainCounter }, .buffer = &.{} },
-        .front = .{ .vtable = &.{ .drain = drainFront, .flush = flushFront }, .buffer = &.{} },
+        .front = .{ .vtable = &.{ .drain = drainFront }, .buffer = &.{} },
     };
 }
 
@@ -170,7 +172,8 @@ pub fn deinit(w: *Writer) void {
 }
 
 /// Begins an entry: its contents follow through the writer returned, then
-/// `end`. After an error from the contents or `end` the archive is lost;
+/// `end`, which also tells what was wrong with the last of them. After an
+/// error from the contents or `end` the archive is lost;
 /// after one from `begin` that is about the entry, the next may be tried.
 pub fn begin(w: *Writer, h: Header) BeginError!*Io.Writer {
     if (w.current != null) return error.EntryOpen;
@@ -201,6 +204,8 @@ pub fn begin(w: *Writer, h: Header) BeginError!*Io.Writer {
             .ctime = if (e.btime) |t| time.toFiletime(t) else null,
         },
     };
+    w.front.buffer = &w.front_buffer;
+    w.front.end = 0;
     return &w.front;
 }
 
@@ -218,6 +223,7 @@ pub fn add(w: *Writer, h: Header, bytes: []const u8) (BeginError || EndError)!vo
 /// Ends the current entry.
 pub fn end(w: *Writer) EndError!void {
     const cur = &(w.current orelse unreachable); // unreachable: begin opened one
+    w.front.flush() catch return w.failure orelse error.WriteFailed;
     if (cur.declared) |n| if (n != cur.file.size) return error.TooShort;
     cur.file.crc = cur.crc.final();
     w.files.appendAssumeCapacity(cur.file);
@@ -389,8 +395,10 @@ fn writeFolder(out: *Io.Writer, method: Method, level: ?i32, folder: Folder) Io.
             std.mem.writeInt(u32, properties[1..5], folder.dictionary, .little);
             break :blk 5;
         },
-        // What the plug-in that brought zstd to 7z writes: the version of
-        // zstd, 1.5, and the level.
+        // As 7-Zip ZS, which gave zstd its ID in 7z, lays them out and
+        // libarchive writes them: the version of zstd, 1.5, the level, and two
+        // bytes reserved. No decoder needs them, and some refuse a folder
+        // whose properties are not three or five bytes.
         .zstd => blk: {
             const written = std.math.clamp(level orelse warp.zstd.default_level, 1, warp.zstd.max_level);
             properties = .{ 1, 5, @intCast(written), 0, 0 }; // safe: at most 22
@@ -642,6 +650,8 @@ fn counted(w: *Writer, bytes: []const u8) Io.Writer.Error!void {
 /// Contents from the caller, hashed and counted, to the folder's encoder.
 fn drainFront(io_w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
     const w: *Writer = @alignCast(@fieldParentPtr("front", io_w)); // safe: the vtable is installed only on a Writer's front
+    try w.hashed(io_w.buffered());
+    io_w.end = 0;
     var n: usize = 0;
     for (data[0 .. data.len - 1]) |bytes| {
         try w.hashed(bytes);
@@ -670,10 +680,6 @@ fn hashed(w: *Writer, bytes: []const u8) Io.Writer.Error!void {
     cur.file.size += bytes.len;
     w.folders.items[w.folders.items.len - 1].size += bytes.len;
     try w.encoder.?.writer().writeAll(bytes);
-}
-
-fn flushFront(io_w: *Io.Writer) Io.Writer.Error!void {
-    _ = io_w;
 }
 
 test "a number is what the header's parser reads, in the fewest bytes" {
