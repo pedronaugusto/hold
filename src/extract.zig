@@ -401,9 +401,9 @@ const Extraction = struct {
         return e;
     }
 
-    /// `raw` as a hard link would ask for it, null where none can.
+    /// `raw` as a hard link would ask for it, null where none can: a link's
+    /// target is checked the same, so none can give a name refused.
     fn askable(raw: []const u8, buffer: *[name_.max_len]u8) ?[]const u8 {
-        // glint-ignore: Z026 -- a hard link's target is checked the same, so a name refused is one none can give
         return name_.check(raw, buffer) catch null;
     }
 
