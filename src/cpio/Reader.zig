@@ -27,8 +27,9 @@ const Bounded = @import("../Bounded.zig");
 pub const Format = header.Format;
 
 pub const Options = struct {
-    /// `header` bounds a name and a symbolic link's target, and `directory`
-    /// what is held of files with several names.
+    /// `entries` bounds the entries, each name of a file one, `header` a
+    /// name and a symbolic link's target, and `directory` what is held of
+    /// files with several names.
     limits: Limits = .{},
     diagnostic: ?*Diagnostic = null,
 };
@@ -90,7 +91,7 @@ pub const NextError = error{
     Invalid,
     /// The archive ended before its trailer.
     Truncated,
-    /// A length past `Options.limits`.
+    /// A length or count past `Options.limits`.
     LimitExceeded,
     /// The archive's input failed: its own error says why.
     ReadFailed,
@@ -133,6 +134,7 @@ pub fn next(r: *Reader) NextError!?Entry {
     try r.skipRest();
     while (true) {
         if (r.giving) |i| {
+            try r.checkCount();
             r.giving = r.held.items[i].next;
             var e = r.held.items[i].entry;
             e.kind = .hardlink;
@@ -146,6 +148,8 @@ pub fn next(r: *Reader) NextError!?Entry {
             r.done = true;
             continue;
         }
+        // A name that is held is given in the end, and counts as well.
+        try r.checkCount();
         const e = try r.entry(f) orelse {
             try r.skipRest();
             continue;
@@ -176,6 +180,11 @@ pub fn dialect(r: *const Reader) Format {
 fn fail(r: *Reader, reason: Diagnostic.Reason, e: anytype) @TypeOf(e) {
     Diagnostic.set(r.options.diagnostic, r.entries, r.offset, reason);
     return e;
+}
+
+/// That one more entry is within `Limits.entries`.
+fn checkCount(r: *Reader) NextError!void {
+    if (Limits.full(r.options.limits.entries, r.entries)) return r.fail(.entries_limit, error.LimitExceeded);
 }
 
 /// The next header and, in `name`, its name.
@@ -261,12 +270,13 @@ fn share(r: *Reader, e: *Entry, f: header.Fields) NextError!bool {
 
 /// After the trailer: the files whose contents never came, which are empty.
 /// The first name held of one is the file, and the others link to it.
-fn settle(r: *Reader) ?Entry {
+fn settle(r: *Reader) NextError!?Entry {
     while (r.settled < r.held.items.len) {
         const h = &r.held.items[r.settled];
         r.settled += 1;
         const file = r.files.getPtr(h.identity) orelse aegis.assert.never("a held name's file is known");
         if (file.name != null) continue;
+        try r.checkCount();
         file.name = h.entry.name;
         r.target = h.entry.name;
         r.giving = h.next;

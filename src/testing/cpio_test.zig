@@ -243,6 +243,25 @@ test "a header that lies, and more than the limits allow, are refused" {
     try std.testing.expectError(error.LimitExceeded, read(gpa, held, .{ .limits = .{ .directory = .fromRaw(4096) } }));
 }
 
+test "every name of a file counts as an entry, given after it or after the trailer" {
+    for ([_][]const Raw{
+        // The file is the last of them, and those before it are its links.
+        &.{ .{ .name = "a", .inode = 5, .links = 3 }, .{ .name = "b", .inode = 5, .links = 3 }, .{ .name = "c", .inode = 5, .links = 3, .data = "x" } },
+        // Files whose contents never come.
+        &.{ .{ .name = "a", .inode = 5, .links = 2 }, .{ .name = "b", .inode = 6, .links = 2 }, .{ .name = "c", .inode = 7, .links = 2 } },
+        &.{ .{ .name = "a", .inode = 5, .links = 3 }, .{ .name = "b", .inode = 5, .links = 3 }, .{ .name = "c", .inode = 5, .links = 3 } },
+    }) |entries| {
+        const bytes = try archiveOf(entries);
+        defer gpa.free(bytes);
+        gpa.free(try read(gpa, bytes, .{ .limits = .{ .entries = .fromRaw(3) } }));
+        var in: std.Io.Reader = .fixed(bytes);
+        var r: hold.cpio.Reader = .init(gpa, &in, &.{}, .{ .limits = .{ .entries = .fromRaw(2) } });
+        defer r.deinit();
+        for (0..2) |_| try std.testing.expect(try r.next() != null);
+        try std.testing.expectError(error.LimitExceeded, r.next());
+    }
+}
+
 test "what the format does not hold is refused before anything is written" {
     const Case = struct { hold.cpio.Writer.Format, hold.cpio.Writer.Header };
     for ([_]Case{

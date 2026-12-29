@@ -24,6 +24,8 @@ follow [Semantic Versioning](https://semver.org/).
 - `zip.Stream`: contents whose input failed, in their data descriptor or before it, stay `error.ReadFailed` when they are
   read again, and so does `zip.Stream.next`.
 - The contents of a zstd entry are given in order, every byte, where more is asked than their reader's buffer holds.
+- `ar.Reader` and `cpio.Reader` hold an archive to `Limits.entries`, alone and through `Any`, `Walk` and `extract`: the
+  entry past it is `error.LimitExceeded`. In a cpio every name of a file is one.
 
 ## [0.4.0] - 2026-12-29
 

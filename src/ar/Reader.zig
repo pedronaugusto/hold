@@ -19,7 +19,8 @@ const Diagnostic = @import("../Diagnostic.zig");
 const Bounded = @import("../Bounded.zig");
 
 pub const Options = struct {
-    /// `header` bounds a BSD name, and `directory` GNU's table of names.
+    /// `entries` bounds the members, `header` a BSD name, and `directory`
+    /// GNU's table of names.
     limits: Limits = .{},
     diagnostic: ?*Diagnostic = null,
 };
@@ -53,7 +54,7 @@ pub const NextError = error{
     Invalid,
     /// The archive ended inside a header or a member's contents.
     Truncated,
-    /// A length past `Options.limits`.
+    /// A length or count past `Options.limits`.
     LimitExceeded,
     /// The archive's input failed: its own error says why.
     ReadFailed,
@@ -103,6 +104,7 @@ pub fn next(r: *Reader) NextError!?Entry {
             break :name std.mem.trimEnd(u8, r.name.items, "\x00");
         } else if (std.mem.startsWith(u8, field, "/")) try r.longName(field[1..]) else trimSlash(field);
         const symbols = header.isSymbols(name);
+        if (!symbols and Limits.full(r.options.limits.entries, r.entries)) return r.fail(.entries_limit, error.LimitExceeded);
         const e: Entry = if (symbols) .{ .name = name } else try r.describe(name, left);
         r.body = .init(r.input, left, r.body.interface.buffer);
         r.pad = size % 2 != 0;

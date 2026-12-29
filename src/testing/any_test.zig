@@ -160,6 +160,47 @@ test "what is no archive, one compressed twice, and one that must be seeked are 
     try std.testing.expectError(error.Unsupported, openRead(.{ .stream = &pipe }, .{}));
 }
 
+test "an ar and a cpio of more entries than `Limits.entries` are refused at the one past it" {
+    const Written = enum { ar, newc, odc };
+    for (std.enums.values(Written)) |how| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        switch (how) {
+            .ar => {
+                var w: hold.ar.Writer = .init(&out.writer, &.{}, .{});
+                for ([_][]const u8{ "a", "b", "c" }) |name| try w.add(.{ .name = name }, "x");
+                try w.finish();
+            },
+            .newc, .odc => {
+                var w: hold.cpio.Writer = .init(&out.writer, &.{}, .{ .format = if (how == .odc) .odc else .newc });
+                for ([_][]const u8{ "a", "b", "c" }) |name| try w.add(.{ .entry = .{ .name = name } }, "x");
+                try w.finish();
+            },
+        }
+        const bytes = out.written();
+        // Exactly as many pass.
+        try std.testing.expectEqual(3, try openRead(.{ .memory = bytes }, .{ .limits = .{ .entries = .fromRaw(3) } }));
+
+        var diagnostic: hold.Diagnostic = .{};
+        const options: hold.Any.Options = .{ .limits = .{ .entries = .fromRaw(2) }, .diagnostic = &diagnostic };
+        var any: hold.Any = undefined;
+        try any.open(io, gpa, .{ .memory = bytes }, options);
+        defer any.deinit();
+        var walk: hold.Walk = .init(.{ .any = &any }, .{});
+        defer walk.deinit();
+        for (0..2) |_| try std.testing.expect(try walk.next() != null);
+        try std.testing.expectError(error.LimitExceeded, walk.next());
+        try std.testing.expectEqual(hold.Diagnostic.Reason.entries_limit, diagnostic.reason);
+
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var again: hold.Any = undefined;
+        try again.open(io, gpa, .{ .memory = bytes }, options);
+        defer again.deinit();
+        try std.testing.expectError(error.LimitExceeded, hold.extract(io, gpa, tmp.dir, .{ .any = &again }, .{}));
+    }
+}
+
 test "a compressed archive decodes to no more than it is allowed, entries passed over counted" {
     const plain = try tarOf(&@as([1 << 20]u8, @splat(0)));
     defer gpa.free(plain);
