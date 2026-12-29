@@ -10,6 +10,7 @@ follow [Semantic Versioning](https://semver.org/).
 
 - On 32-bit targets a zstd skippable frame of any length its header can name is passed over, or refused with
   `error.Invalid` where the stream ends before it.
+- The contents of a zstd entry are given in order, every byte, where more is asked than their reader's buffer holds.
 
 ## [0.4.0] - 2026-12-29
 

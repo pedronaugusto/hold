@@ -295,27 +295,38 @@ const Zstd = struct {
         while (true) {
             const n = try z.frame.interface.readSliceShort(out);
             if (n != 0 or out.len == 0) return n;
-            if (!z.all) return error.EndOfStream;
-            const next = nextFrame(z.input) catch |e| {
-                if (e != error.ReadFailed) z.failure = e;
-                return error.ReadFailed;
-            };
-            const h = next orelse return error.EndOfStream;
-            z.begin(h) catch |e| {
-                z.failure = e;
-                return error.ReadFailed;
-            };
+            try z.nextOrEnd();
         }
     }
 
+    /// Begins the frame after one that ended; `EndOfStream` where none is.
+    fn nextOrEnd(z: *Zstd) Io.Reader.Error!void {
+        if (!z.all) return error.EndOfStream;
+        const next = nextFrame(z.input) catch |e| {
+            if (e != error.ReadFailed) z.failure = e;
+            return error.ReadFailed;
+        };
+        const h = next orelse return error.EndOfStream;
+        z.begin(h) catch |e| {
+            z.failure = e;
+            return error.ReadFailed;
+        };
+    }
+
+    /// From the frame to the writer: the reader's own buffer may hold bytes
+    /// not yet read.
     fn stream(interface: *Io.Reader, writer: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
         const z: *Zstd = @alignCast(@fieldParentPtr("interface", interface));
-        _ = writer;
         if (limit == .nothing) return 0;
-        const n = try z.readInto(limit.slice(interface.buffer));
-        interface.seek = 0;
-        interface.end = n;
-        return 0;
+        while (true) {
+            return z.frame.interface.stream(writer, limit) catch |e| switch (e) {
+                error.EndOfStream => {
+                    try z.nextOrEnd();
+                    continue;
+                },
+                error.ReadFailed, error.WriteFailed => |other| return other,
+            };
+        }
     }
 
     fn readVec(interface: *Io.Reader, data: [][]u8) Io.Reader.Error!usize {
@@ -606,4 +617,31 @@ test "a skippable frame longer than the stream is refused, whatever length it na
         var in: Io.Reader = .fixed(long);
         try std.testing.expectError(error.Invalid, d.init(gpa, .{ .method = .zstd }, &in, .{}));
     }
+}
+
+test "zstd contents give every byte in order where more is asked than the reader's buffer holds" {
+    const gpa = std.testing.allocator;
+    var in: [Decoder.read_len + 100 + "\nsecond\n".len]u8 = @splat('x');
+    in[Decoder.read_len + 100 ..].* = "\nsecond\n".*;
+    // Two frames of the same contents, one after the other.
+    var out: Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    for (0..2) |_| {
+        var e: Encoder = undefined;
+        try e.init(gpa, .{ .method = .zstd }, &out.writer, .{});
+        defer e.deinit();
+        try e.start();
+        try e.writer().writeAll(&in);
+        try e.finish();
+    }
+    var source: Io.Reader = .fixed(out.written());
+    var d: Decoder = undefined;
+    try d.init(gpa, .{ .method = .zstd }, &source, .{});
+    defer d.deinit();
+    try std.testing.expectError(error.StreamTooLong, d.reader().takeDelimiter('\n'));
+    try std.testing.expectEqual(@as(usize, Decoder.read_len), d.reader().bufferedLen());
+    var got: [2 * in.len]u8 = undefined;
+    var w: Io.Writer = .fixed(&got);
+    try std.testing.expectEqual(got.len, try d.reader().streamRemaining(&w));
+    try std.testing.expectEqualStrings(&(in ++ in), w.buffered());
 }
