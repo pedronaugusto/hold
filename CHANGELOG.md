@@ -6,6 +6,11 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- On 32-bit targets a zstd skippable frame of any length its header can name is passed over, or refused with
+  `error.Invalid` where the stream ends before it.
+
 ## [0.4.0] - 2026-12-29
 
 ### Breaking

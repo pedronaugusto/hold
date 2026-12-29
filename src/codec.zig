@@ -7,6 +7,7 @@ const Allocator = std.mem.Allocator;
 const aegis = @import("aegis");
 const warp = @import("warp");
 const Limits = @import("Limits.zig");
+const Bounded = @import("Bounded.zig");
 
 /// A compression method by zip's numbering (APPNOTE 4.4.5), which 7z's
 /// coders map onto.
@@ -173,7 +174,7 @@ pub const Decoder = struct {
         const held = @min(dictionary, options.size orelse dictionary);
         const window = warp.lzma.Decompress.windowNeeded(held);
         if (Limits.over(options.limits.window, window)) return error.LimitExceeded;
-        d.buffer = try d.gpa.alignedAlloc(u8, .@"4", read_len + window);
+        d.buffer = try d.gpa.alignedAlloc(u8, .@"4", read_len +| window); // past the address space none is found
         const format: warp.lzma.Decompress.Format = if (properties) |p| .{ .lzma1 = .{ .properties = p, .dictionary = held, .size = options.size } } else .{ .lzma2 = .{ .dictionary = held } };
         d.state = .{ .lzma = .init(input, d.buffer[0..read_len], d.buffer[read_len..], format, .{}) };
     }
@@ -268,7 +269,7 @@ const Zstd = struct {
             };
             switch (warp.zstd.frameHeader(head, .standard) catch return error.Invalid) {
                 .zstd => |h| return h,
-                .skippable => |s| input.discardAll(8 + @as(usize, s.len)) catch |e| return switch (e) {
+                .skippable => |s| Bounded.skip(input, 8 + @as(u64, s.len)) catch |e| return switch (e) {
                     error.EndOfStream => error.Invalid,
                     error.ReadFailed => error.ReadFailed,
                 },
@@ -279,7 +280,9 @@ const Zstd = struct {
     /// Decodes the frame `h` heads, in memory sized by its window.
     fn begin(z: *Zstd, h: warp.zstd.FrameHeader) DecodeError!void {
         if (Limits.over(z.limit, h.window_size)) return error.LimitExceeded;
-        const need = Decoder.read_len + @as(usize, @intCast(h.window_size)) + h.blockMax() + warp.zstd.decompress_margin;
+        // Past the address space no memory is found.
+        const window = std.math.cast(usize, h.window_size) orelse return error.OutOfMemory;
+        const need = Decoder.read_len +| window +| h.blockMax() +| warp.zstd.decompress_margin;
         if (need > z.memory.len) {
             z.gpa.free(z.memory);
             z.memory = &.{};
@@ -592,4 +595,15 @@ test "an LZMA window is the dictionary named, so a limit of that many bytes take
     try d.init(gpa, .{ .lzma2 = .{ .dictionary = dictionary } }, &in, .{ .limits = .{ .window = .fromRaw(dictionary) } });
     defer d.deinit();
     try std.testing.expectEqual(Decoder.read_len + dictionary, d.buffer.len);
+}
+
+test "a skippable frame longer than the stream is refused, whatever length it names" {
+    const gpa = std.testing.allocator;
+    var d: Decoder = undefined;
+    // RFC 8878, 3.1.2: the magic number, then the length in four bytes. With
+    // the frame's own eight these are past 32 bits.
+    for ([_][]const u8{ "\x50\x2a\x4d\x18\xff\xff\xff\xff", "\x50\x2a\x4d\x18\xf8\xff\xff\xffabc" }) |long| {
+        var in: Io.Reader = .fixed(long);
+        try std.testing.expectError(error.Invalid, d.init(gpa, .{ .method = .zstd }, &in, .{}));
+    }
 }
