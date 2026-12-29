@@ -1,6 +1,6 @@
 .{
     .name = .hold,
-    .version = "0.3.1",
+    .version = "0.4.0",
     .minimum_zig_version = "0.17.1",
     .fingerprint = 0x1fca0d077a62d08e,
     // What a consumer fetches: the module and its documents. The tests,
@@ -25,8 +25,8 @@
         },
 
         .airlock = .{
-            .url = "git+https://github.com/pedronaugusto/airlock#19f27956dcb994fced68de356b0206297d671b87",
-            .hash = "airlock-0.9.0-rfvu6JZSDAArdiLUoaYJw5OgrOWa_kfs6X2K_6S8NLpp",
+            .url = "git+https://github.com/pedronaugusto/airlock?ref=v0.10.0#e95cd59dc4b7f529a9aeb418e20d0ad287321e67",
+            .hash = "airlock-0.10.0-rfvu6EFiDAC6eaCSxuB4wEmT5r45O_bZSs670lQhZwFb",
         },
 
         .xenoglyph = .{
@@ -42,8 +42,8 @@
     },
     .tools = .{
         .preflight = .{
-            .url = "git+https://github.com/pedronaugusto/preflight?ref=v0.27.0#20108539ee2c4f8aa85fb0b8ffa01a14c324d9b0",
-            .hash = "preflight-0.27.0-LX1ZwoLNSgCf2WZ4l8ALeXSCmGIRE4rEcjaSdLkoz5wa",
+            .url = "git+https://github.com/pedronaugusto/preflight?ref=v0.27.1#f137bc487c92033e92ae3cfcbc48b33df5b81e86",
+            .hash = "preflight-0.27.1-LX1ZwhTbSgA7XURqZEEbqXlBcubjLkqYPHHtNZ3mFO3d",
         },
     },
 }

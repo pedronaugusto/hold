@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 ### Breaking
 
 - `Extract.FsError`, and so `Extract.Error`, which `extract` (`Extract.extract`) returns, has the errors of setting owners, permissions and attributes: those of
@@ -43,28 +45,21 @@ follow [Semantic Versioning](https://semver.org/).
   bytes, and a tar, ar or cpio inside gzip, bzip2, xz, zstd or lz4 is decoded on the way, to no more than
   `Options.decoded` bytes.
   `Walk` and `extract` take it as they take any other archive.
-
 - `pack` writes a directory's tree into an archive: names sorted, links as links, special files refused or passed
   over, one time and plain modes where the same contents must make the same bytes. `packChosen` asks the caller for each
   file as `extractChosen` does.
-
 - `zip.Writer.Header.encryption` encrypts an entry with WinZip AES (AE-2, 256-bit keys, or 128), written whole or
   streamed. It hides and authenticates contents alone, and the format's key derivation is weak: see
   `zip.Writer.Encryption`.
-
 - `zip.Writer` writes the methods `.lzma` and `.xz`, an entry's dictionary no greater than its contents where their
   length is known.
-
 - `sevenz.Writer` writes 7z archives into a file or memory: files in solid folders of up to `Options.solid` bytes, by
   LZMA2, LZMA, zstd (which 7-Zip ZS and libarchive read, and 7-Zip does not), DEFLATE or stored, and a compressed
   header. `pack` writes into one as into the others.
-
 - `zip.Parallel` compresses a zip's entries side by side in the caller's `Io`, within `Options.memory`, and writes them
   in order: the archive is the same whatever runs them. `pack` writes through it as `.zip_parallel`.
-
 - `zip.Append` adds entries to a zip on disk. The old archive is never written into: a new one, cloned from it where the
   filesystem can, takes its name when it is whole. An entry of an old one's name replaces it.
-
 - Zip entries encrypted with ZipCrypto are read with a password. It is weak and authenticates nothing, and hold does not
   write it.
 
@@ -72,12 +67,15 @@ follow [Semantic Versioning](https://semver.org/).
 
 - An entry whose name is refused is refused before its contents are opened: `error.UnsafeName` where the same entry
   also lacked its password or its method gave that error first.
+- Pins airlock 0.10.0.
 
 ### Fixed
 
 - A `std.Io.Reader`, a file's among them, streams into the writer `zip.Writer.begin` returns: that had no buffer, which
   std's readers stop the program for. Contents past the header's `size` may so be told by `zip.Writer.end`
   (`error.TooLong`) and not by the write.
+- On FreeBSD and NetBSD a symbolic link where a directory or a file is wanted gives the errors it gives elsewhere:
+  `error.ThroughLink` from extraction and `error.Special` from `pack`.
 
 ## [0.3.1] - 2026-12-27
 
@@ -394,7 +392,8 @@ follow [Semantic Versioning](https://semver.org/).
   over a source-shaped tree and two large files; `bench/rivals.sh` times
   libarchive and Go on the same rows over the same archives.
 
-[Unreleased]: https://github.com/pedronaugusto/hold/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/pedronaugusto/hold/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/pedronaugusto/hold/compare/v0.3.1...v0.4.0
 [0.2.3]: https://github.com/pedronaugusto/hold/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/pedronaugusto/hold/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/pedronaugusto/hold/compare/v0.2.0...v0.2.1
