@@ -137,8 +137,8 @@ pub const Reader = struct {
         var salt: [16]u8 = undefined;
         const s = salt[0..saltLen(strength)];
         var verifier: [verifier_len]u8 = undefined;
-        readAll(inner, s) catch |e| return e;
-        readAll(inner, &verifier) catch |e| return e;
+        try readAll(inner, s);
+        try readAll(inner, &verifier);
         var expected: aegis.Secret([verifier_len]u8) = .init(undefined);
         defer expected.deinit();
         r.* = .{
