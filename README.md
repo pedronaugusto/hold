@@ -11,7 +11,7 @@ hostile-input rules on by default.
 ## Install
 
 Requires Zig 0.17.1. Fetch with
-`zig fetch --save "git+https://github.com/pedronaugusto/hold#v0.4.0"`, then
+`zig fetch --save "git+https://github.com/pedronaugusto/hold#v0.5.0"`, then
 obtain the `hold` module through `b.dependency` and add it to your executable's
 imports.
 

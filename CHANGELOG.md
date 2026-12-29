@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
 ### Breaking
 
 - `zip.Archive.ContentsError`, which `zip.Archive.contents` returns, has `AuthenticationFailed`: a `switch` over it
@@ -18,7 +20,11 @@ follow [Semantic Versioning](https://semver.org/).
 - `tar.Reader`, `ar.Reader`, `cpio.Reader` and `zip.Stream` hold one more private field each: `tar.Reader.failed`,
   `ar.Reader.failed`, `cpio.Reader.failed` and `zip.Stream.failed`.
 - `zip.Parallel.Slot`, the type of a parallel writer's private `filling`, has the fields `zip.Parallel.Slot.task` and
-  `zip.Parallel.Slot.outcome` in place of `future`.
+  `zip.Parallel.Slot.outcome` in place of `zip.Parallel.Slot.future`.
+
+### Changed
+
+- Pins aegis 0.7.0, airlock 0.11.0, warp 0.8.0 and xenoglyph 0.8.0.
 
 ### Fixed
 
@@ -425,7 +431,8 @@ follow [Semantic Versioning](https://semver.org/).
   over a source-shaped tree and two large files; `bench/rivals.sh` times
   libarchive and Go on the same rows over the same archives.
 
-[Unreleased]: https://github.com/pedronaugusto/hold/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/pedronaugusto/hold/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/pedronaugusto/hold/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/pedronaugusto/hold/compare/v0.3.1...v0.4.0
 [0.2.3]: https://github.com/pedronaugusto/hold/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/pedronaugusto/hold/compare/v0.2.1...v0.2.2
