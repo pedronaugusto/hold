@@ -154,7 +154,9 @@ pub fn next(s: *Stream) NextError!?Record {
 }
 
 /// The current entry's contents: its CRC-32 and size checked at the end
-/// against its header or its data descriptor.
+/// against its header or its data descriptor. Once the input has failed
+/// inside them every later read of them is `error.ReadFailed`, and so is
+/// `next`: a read that fails does not say how far it got.
 pub fn contents(s: *Stream) *Io.Reader {
     return &s.contents_.interface;
 }
@@ -205,6 +207,8 @@ fn skipRest(s: *Stream) NextError!void {
     var scratch: [4096]u8 = undefined;
     while (true) {
         const n = c.interface.readSliceShort(&scratch) catch {
+            // Left open, for the next call to be told the same.
+            if (c.input_failed) return error.ReadFailed;
             const failure = c.failure;
             s.closeContents();
             return if (failure) |f| switch (f) {
@@ -237,13 +241,15 @@ pub const Contents = struct {
     crc: warp.Crc32 = .init,
     size: u64 = 0,
     ended: bool = false,
+    /// The input failed: where it stands in the entry is not known.
+    input_failed: bool = false,
     failure: ?ContentsError = null,
 
     const vtable: Io.Reader.VTable = .{ .stream = stream };
 
     fn stream(io_r: *Io.Reader, w: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
         const c: *Contents = @alignCast(@fieldParentPtr("interface", io_r)); // safe: the vtable is installed only on a Contents's interface
-        if (c.failure != null) return error.ReadFailed;
+        if (c.failure != null or c.input_failed) return error.ReadFailed;
         if (c.ended) return error.EndOfStream;
         const room = if (c.descriptor) Limits.left(c.owner.options.limits.entry, c.size) else c.expected_size - c.size;
         // A writer that is full may be one of just the contents' length: the
@@ -270,6 +276,11 @@ pub const Contents = struct {
     fn undecoded(c: *Contents) error{ReadFailed} {
         if (!c.descriptor and c.bounded.failure != null) return c.fail(error.Truncated);
         if (c.decoder.failure()) |e| return c.fail(e);
+        return c.inputFailed();
+    }
+
+    fn inputFailed(c: *Contents) error{ReadFailed} {
+        c.input_failed = true;
         return error.ReadFailed;
     }
 
@@ -308,7 +319,7 @@ pub const Contents = struct {
         } else {
             // What the header counts past the decoder's end is the entry's
             // still: the next header follows it.
-            _ = c.bounded.interface.discardRemaining() catch return if (c.bounded.failure != null) c.fail(error.Truncated) else error.ReadFailed;
+            _ = c.bounded.interface.discardRemaining() catch return if (c.bounded.failure != null) c.fail(error.Truncated) else c.inputFailed();
         }
         if (c.size != c.expected_size) return c.fail(error.SizeMismatch);
         if (c.crc.final() != c.expected_crc) return c.fail(error.CrcMismatch);
@@ -318,7 +329,7 @@ pub const Contents = struct {
     fn short(c: *Contents, e: error{ EndOfStream, ReadFailed }) Io.Reader.StreamError {
         return switch (e) {
             error.EndOfStream => c.fail(error.Truncated),
-            error.ReadFailed => error.ReadFailed,
+            error.ReadFailed => c.inputFailed(),
         };
     }
 

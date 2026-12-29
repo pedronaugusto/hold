@@ -598,3 +598,59 @@ test "an entry whose compressed size runs past its stream's end is passed over w
     try std.testing.expectEqualStrings("b", (try st.next()).?.entry.name);
     try std.testing.expectEqual(null, try st.next());
 }
+
+/// A reader of `bytes` whose read at `at` fails, once.
+const FailsAt = struct {
+    bytes: []const u8,
+    at: usize,
+    pos: usize = 0,
+    failed: bool = false,
+    interface: std.Io.Reader,
+
+    fn init(bytes: []const u8, at: usize, buffer: []u8) FailsAt {
+        return .{ .bytes = bytes, .at = at, .interface = .{ .vtable = &.{ .stream = stream }, .buffer = buffer, .seek = 0, .end = 0 } };
+    }
+
+    fn stream(io_r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+        const f: *FailsAt = @alignCast(@fieldParentPtr("interface", io_r)); // safe: the vtable is installed only on a FailsAt's interface
+        if (f.pos == f.at and !f.failed) {
+            f.failed = true;
+            return error.ReadFailed;
+        }
+        const rest = f.bytes[f.pos..if (f.failed) f.bytes.len else f.at];
+        if (rest.len == 0) return error.EndOfStream;
+        const n = try w.write(limit.sliceConst(rest));
+        f.pos += n;
+        return n;
+    }
+};
+
+test "contents whose input failed stay a failed read, at their end and inside them" {
+    const gpa = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    // Its sizes and CRC after it, in a data descriptor.
+    const w = try zw.begin(.{ .entry = .{ .name = "a" }, .method = .deflate });
+    try w.writeAll("contents before a descriptor");
+    try zw.end();
+    try zw.finish("");
+    const bytes = out.written();
+    // The central directory follows the descriptor, whose last bytes these are.
+    const descriptor_end = std.mem.findLast(u8, bytes, "PK\x01\x02").?;
+    const extra_len: usize = std.mem.readInt(u16, bytes[28..30], .little);
+    for ([_]usize{ descriptor_end - 3, 30 + "a".len + extra_len + 5 }) |at| {
+        var buffer: [64]u8 = undefined;
+        var in: FailsAt = .init(bytes, at, &buffer);
+        var st: hold.zip.Stream = .init(gpa, &in.interface, &.{}, .{});
+        defer st.deinit();
+        _ = (try st.next()).?;
+        var got: [64]u8 = undefined;
+        for (0..2) |_| {
+            try std.testing.expectError(error.ReadFailed, st.contents().readSliceShort(&got));
+            try std.testing.expectEqual(null, st.err());
+        }
+        for (0..2) |_| try std.testing.expectError(error.ReadFailed, st.next());
+    }
+}
