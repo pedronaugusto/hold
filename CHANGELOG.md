@@ -17,6 +17,8 @@ follow [Semantic Versioning](https://semver.org/).
   `sevenz.Archive.Cursor.Pack.bounded` has an `input_failed` too.
 - `tar.Reader`, `ar.Reader`, `cpio.Reader` and `zip.Stream` hold one more private field each: `tar.Reader.failed`,
   `ar.Reader.failed`, `cpio.Reader.failed` and `zip.Stream.failed`.
+- `zip.Parallel.Slot`, the type of a parallel writer's private `filling`, has the fields `zip.Parallel.Slot.task` and
+  `zip.Parallel.Slot.outcome` in place of `future`.
 
 ### Fixed
 
@@ -28,6 +30,8 @@ follow [Semantic Versioning](https://semver.org/).
   `error.Invalid` where the stream ends before it.
 - `zip.Stream`: contents whose input failed, in their data descriptor or before it, stay `error.ReadFailed` when they are
   read again, and so does `zip.Stream.next`.
+- A cancel that comes while an extraction takes away a link it could not put in place ends the extraction, and the link
+  is taken away first. A link that stays behind under a name of the extraction's own is told in the log.
 - The contents of a zstd entry are given in order, every byte, where more is asked than their reader's buffer holds.
 - `ar.Reader` and `cpio.Reader` hold an archive to `Limits.entries`, alone and through `Any`, `Walk` and `extract`: the
   entry past it is `error.LimitExceeded`. In a cpio every name of a file is one.

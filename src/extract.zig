@@ -883,10 +883,17 @@ const Extraction = struct {
         return true;
     }
 
-    /// Takes away a link made under a name of its own.
+    /// Takes away a link made under a name of its own, and says of one that
+    /// stays: what the caller is told is why the link could not take its
+    /// name. A cancel waits for the call after this one.
     fn unlink(x: *Extraction, parent: Io.Dir, own: []const u8) void {
-        // glint-ignore: Z026 -- why the link could not take its name is what the caller is told, and a link left behind under its own name is in no entry's way
-        if (airlock.remove(x.io, parent, own, .{ .sync = .{ .level = .none } })) |_| {} else |_| {}
+        const protection = x.io.swapCancelProtection(.blocked);
+        defer _ = x.io.swapCancelProtection(protection);
+        _ = airlock.remove(x.io, parent, own, .{ .sync = .{ .level = .none } }) catch |err| switch (err) {
+            // It was not made.
+            error.FileNotFound => {},
+            else => std.log.scoped(.hold).warn("the link {s} is left behind: {t}", .{ own, err }),
+        };
     }
 
     /// Makes the hard link `l` to the file `id` under the name `target`.

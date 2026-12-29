@@ -1009,6 +1009,40 @@ const Intruder = struct {
     }
 };
 
+test "a cancel that reaches an extraction ends it, wherever it comes, and leaves no name of the extraction's own" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const archive = try tarOf(gpa, &.{
+        .{ .entry = .{ .name = "s", .kind = .symlink, .link = "last" } },
+        .{ .entry = .{ .name = "last" }, .contents = "x" },
+    });
+    defer gpa.free(archive);
+    var n: u32 = 1;
+    while (true) : (n += 1) {
+        var tmp = std.testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        if (!try linksAllowed(tmp.dir)) return error.SkipZigTest;
+        const fio = try shakedown.FaultIo.init(gpa, io, .{
+            .trace = .all,
+            .plan = &.{.{ .at = .{ .nth = .{ .call = .checkCancel, .n = n } }, .fault = .cancel }},
+        });
+        defer fio.deinit();
+        var in: std.Io.Reader = .fixed(archive);
+        var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{});
+        defer tr.deinit();
+        const result = hold.extractChosen(fio.io(), gpa, tmp.dir, .{ .tar = &tr }, .{ .existing = .keep }, Intruder{ .dir = tmp.dir });
+        // One that comes while cancels wait reaches no call.
+        const reached = for (fio.trace().records()) |r| {
+            if (r.event.outcome == .err and r.event.outcome.err == error.Canceled) break true;
+        } else false;
+        if (reached) try std.testing.expectError(error.Canceled, result) else _ = try result;
+        var it = tmp.dir.iterate();
+        while (try it.next(io)) |entry| try std.testing.expect(!std.mem.startsWith(u8, entry.name, ".hold-"));
+        if (fio.fired().len == 0) break;
+    }
+    try std.testing.expect(n > 1);
+}
+
 test "a file that comes under a link's name before the link is made is kept or refused, and replaced only where asked" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;

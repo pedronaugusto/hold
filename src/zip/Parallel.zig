@@ -53,7 +53,9 @@ pub const Slot = struct {
     /// Compressed contents, where there are to be any.
     out: []u8,
     cost: u64,
-    future: Io.Future(Writer.CompressError!Writer.Compressed) = undefined,
+    task: Io.Future(void) = undefined,
+    /// What the contents came to, once `task` has ended.
+    outcome: Writer.CompressError!Writer.Compressed = undefined,
 };
 
 pub fn init(writer: *Writer, io: Io, options: Options) Parallel {
@@ -63,8 +65,7 @@ pub fn init(writer: *Writer, io: Io, options: Options) Parallel {
 /// Waits for the tasks there are, and releases what was not written.
 pub fn deinit(p: *Parallel) void {
     while (p.next()) |slot| {
-        // glint-ignore: Z026 -- the entry is not written: neither what it came to nor why it could not is anyone's
-        if (slot.future.cancel(p.io)) |_| {} else |_| {}
+        slot.task.cancel(p.io);
         p.release(slot);
     }
     if (p.filling) |slot| p.release(slot);
@@ -116,13 +117,13 @@ pub fn drain(p: *Parallel) Error!void {
 /// A task, or the caller itself where the `Io` has none to spare: nothing
 /// waits for one entry but the writing of it, so either will do.
 fn begin(p: *Parallel, slot: *Slot) void {
-    slot.future = p.io.async(compress, .{ p.writer.gpa, slot });
+    slot.task = p.io.async(compress, .{ p.writer.gpa, slot });
     p.queue.append(&slot.node);
 }
 
-fn compress(gpa: Allocator, slot: *const Slot) Writer.CompressError!Writer.Compressed {
+fn compress(gpa: Allocator, slot: *Slot) void {
     var out: Io.Writer = .fixed(slot.out);
-    return Writer.compress(gpa, slot.header, slot.contents, &out);
+    slot.outcome = Writer.compress(gpa, slot.header, slot.contents, &out);
 }
 
 /// Whether the entry is one that is compressed.
@@ -183,7 +184,8 @@ fn release(p: *Parallel, slot: *Slot) void {
 fn writeFirst(p: *Parallel) Error!void {
     const slot = p.next().?;
     defer p.release(slot);
-    const done = slot.future.await(p.io) catch |e| return switch (e) {
+    slot.task.await(p.io);
+    const done = slot.outcome catch |e| return switch (e) {
         // Grown past the room there was: a matter of its contents alone too.
         error.WriteFailed => p.alone(slot.header, slot.contents),
         error.UnsupportedMethod => error.UnsupportedMethod,
