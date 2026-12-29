@@ -11,7 +11,12 @@ follow [Semantic Versioning](https://semver.org/).
 - `zip.Archive.ContentsError`, which `zip.Archive.contents` returns, has `AuthenticationFailed`: a `switch` over it
   needs its arm.
 - `zip.Stream.Contents`, the type of a stream's private `contents_`, holds one more private field,
-  `zip.Stream.Contents.input_failed`.
+  `zip.Stream.Contents.input_failed`, and so do `tar.Reader.Contents` and `cpio.Reader.Contents`:
+  `tar.Reader.Contents.input_failed` and `cpio.Reader.Contents.input_failed`. The type of the private fields
+  `ar.Reader.body`, `zip.Archive.Contents.stored`, `zip.Stream.Contents.bounded` and
+  `sevenz.Archive.Cursor.Pack.bounded` has an `input_failed` too.
+- `tar.Reader`, `ar.Reader`, `cpio.Reader` and `zip.Stream` hold one more private field each: `tar.Reader.failed`,
+  `ar.Reader.failed`, `cpio.Reader.failed` and `zip.Stream.failed`.
 
 ### Fixed
 
@@ -26,6 +31,9 @@ follow [Semantic Versioning](https://semver.org/).
 - The contents of a zstd entry are given in order, every byte, where more is asked than their reader's buffer holds.
 - `ar.Reader` and `cpio.Reader` hold an archive to `Limits.entries`, alone and through `Any`, `Walk` and `extract`: the
   entry past it is `error.LimitExceeded`. In a cpio every name of a file is one.
+- `tar.Reader`, `ar.Reader` and `cpio.Reader`: contents whose input failed stay `error.ReadFailed` when they are read
+  again, and so does `next`. A `next` that failed gives the same error at every later call, that of `zip.Stream` at a
+  header too.
 
 ## [0.4.0] - 2026-12-29
 

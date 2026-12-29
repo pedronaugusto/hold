@@ -40,6 +40,8 @@ options: Options,
 offset: u64 = 0,
 /// Private: entries returned so far.
 entries: u64 = 0,
+/// Private: what `next` failed with, for every later call.
+failed: ?NextError = null,
 /// Private: the trailer was read.
 done: bool = false,
 /// Private: the current entry's header, which its fields borrow.
@@ -107,8 +109,19 @@ pub fn deinit(r: *Reader) void {
 }
 
 /// The next entry, or null after the archive's end. Its slices borrow from
-/// the reader until the next call.
+/// the reader until the next call. Once it has failed, every later call gives
+/// the same error: where the archive then stands is not known.
 pub fn next(r: *Reader) NextError!?Entry {
+    if (r.failed) |e| return e;
+    if (r.reader.input_failed) return error.ReadFailed;
+    return r.readNext() catch |e| {
+        r.failed = e;
+        if (e == error.ReadFailed) r.reader.input_failed = true;
+        return e;
+    };
+}
+
+fn readNext(r: *Reader) NextError!?Entry {
     if (r.done) return null;
     try r.skipRest();
     r.releaseExtensions();
@@ -168,7 +181,9 @@ pub fn next(r: *Reader) NextError!?Entry {
 
 /// The current entry's contents: exactly `Entry.size` bytes, then
 /// `error.EndOfStream`. An `error.ReadFailed` is the archive's input or,
-/// when `err()` names one, the archive itself.
+/// when `err()` names one, the archive itself. Once the input has failed
+/// inside them every later read of them is `error.ReadFailed`, and so is
+/// `next`: a read that fails does not say how far it got.
 pub fn contents(r: *Reader) *Io.Reader {
     return &r.reader.interface;
 }
@@ -698,12 +713,15 @@ pub const Contents = struct {
     position: u64 = 0,
     sparse: bool = false,
     run: usize = 0,
+    /// The input failed: where it stands in the entry is not known.
+    input_failed: bool = false,
     failure: ?ContentsError = null,
 
     const vtable: Io.Reader.VTable = .{ .stream = stream, .discard = discard };
 
     fn stream(io_r: *Io.Reader, w: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
         const c: *Contents = @fieldParentPtr("interface", io_r);
+        if (c.input_failed) return error.ReadFailed;
         if (c.logical_left == 0) return error.EndOfStream;
         const span = c.next();
         const want = limit.min(.limited64(span.len));
@@ -716,7 +734,8 @@ pub const Contents = struct {
         }
         const n = c.input.stream(w, want) catch |e| switch (e) {
             error.EndOfStream => return c.truncated(),
-            else => |other| return other,
+            error.ReadFailed => return c.inputFailed(),
+            error.WriteFailed => return error.WriteFailed,
         };
         c.advance(n, true);
         return n;
@@ -724,6 +743,7 @@ pub const Contents = struct {
 
     fn discard(io_r: *Io.Reader, limit: Io.Limit) Io.Reader.Error!usize {
         const c: *Contents = @fieldParentPtr("interface", io_r);
+        if (c.input_failed) return error.ReadFailed;
         if (c.logical_left == 0) return error.EndOfStream;
         const span = c.next();
         const want = limit.min(.limited64(span.len));
@@ -733,10 +753,15 @@ pub const Contents = struct {
         }
         const n = c.input.discard(want) catch |e| switch (e) {
             error.EndOfStream => return c.truncated(),
-            else => |other| return other,
+            error.ReadFailed => return c.inputFailed(),
         };
         c.advance(n, true);
         return n;
+    }
+
+    fn inputFailed(c: *Contents) error{ReadFailed} {
+        c.input_failed = true;
+        return error.ReadFailed;
     }
 
     fn truncated(c: *Contents) error{ReadFailed} {

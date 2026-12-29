@@ -1,6 +1,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const hold = @import("../hold.zig");
+const FailsAt = @import("FailsAt.zig");
 
 fn readAll(gpa: std.mem.Allocator, archive: *hold.zip.Archive, record: hold.zip.Record) ![]u8 {
     var c: hold.zip.Archive.Contents = undefined;
@@ -598,32 +599,6 @@ test "an entry whose compressed size runs past its stream's end is passed over w
     try std.testing.expectEqualStrings("b", (try st.next()).?.entry.name);
     try std.testing.expectEqual(null, try st.next());
 }
-
-/// A reader of `bytes` whose read at `at` fails, once.
-const FailsAt = struct {
-    bytes: []const u8,
-    at: usize,
-    pos: usize = 0,
-    failed: bool = false,
-    interface: std.Io.Reader,
-
-    fn init(bytes: []const u8, at: usize, buffer: []u8) FailsAt {
-        return .{ .bytes = bytes, .at = at, .interface = .{ .vtable = &.{ .stream = stream }, .buffer = buffer, .seek = 0, .end = 0 } };
-    }
-
-    fn stream(io_r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
-        const f: *FailsAt = @alignCast(@fieldParentPtr("interface", io_r)); // safe: the vtable is installed only on a FailsAt's interface
-        if (f.pos == f.at and !f.failed) {
-            f.failed = true;
-            return error.ReadFailed;
-        }
-        const rest = f.bytes[f.pos..if (f.failed) f.bytes.len else f.at];
-        if (rest.len == 0) return error.EndOfStream;
-        const n = try w.write(limit.sliceConst(rest));
-        f.pos += n;
-        return n;
-    }
-};
 
 test "contents whose input failed stay a failed read, at their end and inside them" {
     const gpa = std.testing.allocator;

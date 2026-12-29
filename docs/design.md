@@ -25,7 +25,7 @@ those packages depends on hold.
 | Names | Read as bytes, checked as text on request. A zip name is UTF-8 with bit 11, a matching 0x7075 field, or where it is well-formed UTF-8, as Info-ZIP and macOS write it without the bit; else code page 437 (APPNOTE 4.4.4) when an MS-DOS host wrote it, decoded through xenoglyph, and otherwise bytes of no named encoding. A pax `path` is UTF-8 unless `hdrcharset=BINARY`, which the writer says where a text is not. A 7z name is UTF-16LE. | One owner for text. |
 | Extraction | `extract(io, gpa, dir, source, options)`, one path for every format (below). | Extraction is where every rival's CVEs live, so it is hold's to get right once. |
 | Cancellation | `error.Canceled` checked once per entry, once per 1 MiB of contents copied, and once per 4,096 rounds of a 7z key. | The family's coarse-step rule. |
-| Errors | One named set per call: `Invalid` for a malformed archive, `Truncated` for one that ends inside an entry, `Corrupt` for a CRC, size or MAC that disagrees, `LimitExceeded` past a limit. `Diagnostic` gives the reason, with the entry, the byte offset or both. | |
+| Errors | One named set per call: `Invalid` for a malformed archive, `Truncated` for one that ends inside an entry, `Corrupt` for a CRC, size or MAC that disagrees, `LimitExceeded` past a limit. `Diagnostic` gives the reason, with the entry, the byte offset or both. A reader that goes forward and has failed at a header, or whose input has failed, gives the same error from then on. | A read that fails does not say how far it got, so what comes next in the input may be the middle of an entry. |
 
 ## The shapes above the formats
 

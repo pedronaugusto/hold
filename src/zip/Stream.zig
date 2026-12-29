@@ -37,6 +37,8 @@ options: Options,
 header: std.ArrayList(u8) = .empty,
 entries: u64 = 0,
 done: bool = false,
+/// Private: what `next` failed with at a header, for every later call.
+failed: ?NextError = null,
 /// Private: the current entry's contents, while one is open.
 open: bool = false,
 contents_: Contents,
@@ -86,10 +88,24 @@ fn archive(s: *Stream) *Io.Reader {
 }
 
 /// The next entry, or null at the central directory. Its slices borrow
-/// from the reader until the next call.
+/// from the reader until the next call. Once it has failed at a header, every
+/// later call gives the same error: where the archive then stands is not
+/// known.
 pub fn next(s: *Stream) NextError!?Record {
+    if (s.failed) |e| return e;
     if (s.done) return null;
+    // What is wrong with an entry passed over is told once.
     try s.skipRest();
+    return s.readNext() catch |e| {
+        s.failed = e;
+        // No entry is open.
+        s.contents_.ended = true;
+        s.contents_.input_failed = e == error.ReadFailed;
+        return e;
+    };
+}
+
+fn readNext(s: *Stream) NextError!?Record {
     var sig_bytes: [4]u8 = undefined;
     const n = s.archive().readSliceShort(&sig_bytes) catch return error.ReadFailed;
     if (n == 0) return s.fail(.truncated, error.Truncated);

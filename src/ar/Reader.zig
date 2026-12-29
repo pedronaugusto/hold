@@ -35,6 +35,8 @@ options: Options,
 offset: u64 = 0,
 /// Private: members returned so far.
 entries: u64 = 0,
+/// Private: what `next` failed with, for every later call.
+failed: ?NextError = null,
 /// Private: the archive's magic was read.
 begun: bool = false,
 /// Private: the current member's header, which its name may borrow.
@@ -76,8 +78,19 @@ pub fn deinit(r: *Reader) void {
 }
 
 /// The next member, a file, or null after the archive's end. Its slices
-/// borrow from the reader until the next call.
+/// borrow from the reader until the next call. Once it has failed, every later
+/// call gives the same error: where the archive then stands is not known.
 pub fn next(r: *Reader) NextError!?Entry {
+    if (r.failed) |e| return e;
+    if (r.body.input_failed) return error.ReadFailed;
+    return r.readNext() catch |e| {
+        r.failed = e;
+        if (e == error.ReadFailed) r.body.input_failed = true;
+        return e;
+    };
+}
+
+fn readNext(r: *Reader) NextError!?Entry {
     if (!r.begun) {
         var magic: [header.magic.len]u8 = undefined;
         if (!try r.readWhole(&magic)) return r.fail(.truncated, error.Truncated);
@@ -130,7 +143,9 @@ fn describe(r: *Reader, name: []const u8, size: u64) NextError!Entry {
 
 /// The current member's contents: exactly `Entry.size` bytes, then
 /// `error.EndOfStream`. An `error.ReadFailed` is the archive's input or,
-/// when `err()` names one, the archive itself.
+/// when `err()` names one, the archive itself. Once the input has failed
+/// inside them every later read of them is `error.ReadFailed`, and so is
+/// `next`: a read that fails does not say how far it got.
 pub fn contents(r: *Reader) *Io.Reader {
     return &r.body.interface;
 }

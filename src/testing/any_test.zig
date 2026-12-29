@@ -189,7 +189,7 @@ test "an ar and a cpio of more entries than `Limits.entries` are refused at the 
         var walk: hold.Walk = .init(.{ .any = &any }, .{});
         defer walk.deinit();
         for (0..2) |_| try std.testing.expect(try walk.next() != null);
-        try std.testing.expectError(error.LimitExceeded, walk.next());
+        for (0..2) |_| try std.testing.expectError(error.LimitExceeded, walk.next());
         try std.testing.expectEqual(hold.Diagnostic.Reason.entries_limit, diagnostic.reason);
 
         var tmp = std.testing.tmpDir(.{});

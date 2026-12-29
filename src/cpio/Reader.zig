@@ -44,6 +44,8 @@ options: Options,
 offset: u64 = 0,
 /// Private: entries returned so far.
 entries: u64 = 0,
+/// Private: what `next` failed with, for every later call.
+failed: ?NextError = null,
 /// Private: the trailer was read.
 done: bool = false,
 /// Private: the current entry's name and link.
@@ -129,8 +131,19 @@ pub fn deinit(r: *Reader) void {
 
 /// The next entry, or null after the archive's trailer: what follows that is
 /// padding, or another archive. Its slices borrow from the reader until the
-/// next call.
+/// next call. Once it has failed, every later call gives the same error:
+/// where the archive then stands is not known.
 pub fn next(r: *Reader) NextError!?Entry {
+    if (r.failed) |e| return e;
+    if (r.body.input_failed) return error.ReadFailed;
+    return r.readNext() catch |e| {
+        r.failed = e;
+        if (e == error.ReadFailed) r.body.input_failed = true;
+        return e;
+    };
+}
+
+fn readNext(r: *Reader) NextError!?Entry {
     try r.skipRest();
     while (true) {
         if (r.giving) |i| {
@@ -161,7 +174,9 @@ pub fn next(r: *Reader) NextError!?Entry {
 
 /// The current entry's contents: exactly `Entry.size` bytes, then
 /// `error.EndOfStream`. An `error.ReadFailed` is the archive's input or,
-/// when `err()` names one, the archive itself.
+/// when `err()` names one, the archive itself. Once the input has failed
+/// inside them every later read of them is `error.ReadFailed`, and so is
+/// `next`: a read that fails does not say how far it got.
 pub fn contents(r: *Reader) *Io.Reader {
     return &r.body.interface;
 }
@@ -349,6 +364,8 @@ pub const Contents = struct {
     sum: u32 = 0,
     /// The bytes left are not contents, and are only passed over.
     closed: bool = false,
+    /// The input failed: where it stands in the entry is not known.
+    input_failed: bool = false,
     failure: ?ContentsError = null,
 
     const vtable: Io.Reader.VTable = .{ .stream = stream, .discard = discard };
@@ -359,6 +376,7 @@ pub const Contents = struct {
 
     fn stream(io_r: *Io.Reader, w: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
         const c: *Contents = @alignCast(@fieldParentPtr("interface", io_r)); // safe: the vtable is installed only on a Contents' interface
+        if (c.input_failed) return error.ReadFailed;
         if (c.left == 0 or c.closed) return c.end();
         const n = try c.take(limit.min(.limited64(c.left)).slice(try w.writableSliceGreedy(1)));
         w.advance(n);
@@ -367,6 +385,7 @@ pub const Contents = struct {
 
     fn discard(io_r: *Io.Reader, limit: Io.Limit) Io.Reader.Error!usize {
         const c: *Contents = @alignCast(@fieldParentPtr("interface", io_r)); // safe: as in `stream`
+        if (c.input_failed) return error.ReadFailed;
         if (c.left == 0 or c.closed) return c.end();
         var scratch: [4096]u8 = undefined;
         return c.take(limit.min(.limited64(c.left)).slice(&scratch));
@@ -376,7 +395,10 @@ pub const Contents = struct {
     /// summed.
     fn take(c: *Contents, out: []u8) error{ReadFailed}!usize {
         if (out.len == 0) return 0;
-        const n = try c.input.readSliceShort(out);
+        const n = c.input.readSliceShort(out) catch |e| {
+            c.input_failed = true;
+            return e;
+        };
         if (n == 0) {
             c.failure = error.Truncated;
             return error.ReadFailed;

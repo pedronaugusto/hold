@@ -7,6 +7,7 @@
 const std = @import("std");
 const shakedown = @import("shakedown");
 const hold = @import("../hold.zig");
+const FailsAt = @import("FailsAt.zig");
 
 const testing = std.testing;
 const gen = shakedown.gen;
@@ -167,6 +168,88 @@ test "a zip reads back as written, through its central directory and forward, by
             try testing.expectEqual(null, try st.next());
         }
     }.one, .{ .cases = 300 });
+}
+
+/// What is done with the contents of each entry.
+const Use = enum { pass_over, read, discard };
+
+fn goThrough(comptime Reader: type, r: *Reader, use: Use) !void {
+    while (try r.next()) |_| switch (use) {
+        .pass_over => {},
+        .read => while (true) {
+            var got: [16]u8 = undefined;
+            if (try r.contents().readSliceShort(&got) < got.len) break;
+        },
+        .discard => _ = try r.contents().discardRemaining(),
+    };
+}
+
+/// Reads the archive `bytes` with its input failing once, at each offset in
+/// turn: what is asked of the reader after that fails the same way.
+fn failsForGood(comptime Reader: type, bytes: []const u8, uses: []const Use) !void {
+    var input_buffer: [64]u8 = undefined;
+    var met: usize = 0;
+    for ([_][]u8{ &.{}, &input_buffer }) |buffer| {
+        for (uses) |use| {
+            for (0..bytes.len) |at| {
+                errdefer std.debug.print("{s}: {s}, the input failing at {d}\n", .{ @typeName(Reader), @tagName(use), at });
+                var in: FailsAt = .init(bytes, at, buffer);
+                var r: Reader = .init(testing.allocator, &in.interface, &.{}, .{});
+                defer r.deinit();
+                if (goThrough(Reader, &r, use)) |_| {
+                    // The archive's end comes before it.
+                    try testing.expect(!in.failed);
+                    continue;
+                } else |e| try testing.expectEqual(error.ReadFailed, e);
+                met += 1;
+                for (0..2) |_| {
+                    var got: [16]u8 = undefined;
+                    try testing.expectError(error.ReadFailed, r.contents().readSliceShort(&got));
+                    try testing.expectError(error.ReadFailed, r.next());
+                    try testing.expectEqual(null, r.err());
+                }
+            }
+        }
+    }
+    try testing.expect(met != 0);
+}
+
+test "an archive read forward whose input failed anywhere stays a failed read, its contents and `next`" {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    {
+        var w: hold.tar.Writer = .init(&out.writer, &.{}, .{ .blocking_factor = 1 });
+        try w.add(.{ .entry = .{ .name = "a" } }, "hello");
+        try w.add(.{ .entry = .{ .name = &long } }, "world");
+        try w.add(.{ .entry = .{ .name = "s", .size = 2000 }, .sparse = &.{.{ .offset = 512, .len = 4 }} }, "data");
+        try w.finish();
+        try failsForGood(hold.tar.Reader, out.written(), &.{ .pass_over, .read, .discard });
+    }
+    const names = [_][]const u8{ "a", &long, "b" };
+    for ([_]hold.ar.Writer.Options{ .{}, .{ .long_names = .{ .gnu = &names } } }) |options| {
+        out.clearRetainingCapacity();
+        var w: hold.ar.Writer = .init(&out.writer, &.{}, options);
+        for (names) |name| try w.add(.{ .name = name }, "hello");
+        try w.finish();
+        try failsForGood(hold.ar.Reader, out.written(), &.{ .pass_over, .read, .discard });
+    }
+    for (std.enums.values(hold.cpio.Writer.Format)) |format| {
+        out.clearRetainingCapacity();
+        var w: hold.cpio.Writer = .init(&out.writer, &.{}, .{ .format = format });
+        try w.add(.{ .entry = .{ .name = "a" } }, "hello");
+        try w.add(.{ .entry = .{ .name = "l", .kind = .symlink, .link = "a" } }, "");
+        try w.add(.{ .entry = .{ .name = "b" } }, "world");
+        try w.finish();
+        try failsForGood(hold.cpio.Reader, out.written(), &.{ .pass_over, .read, .discard });
+    }
+    {
+        out.clearRetainingCapacity();
+        var w: hold.zip.Writer = .init(testing.allocator, &out.writer, .{});
+        defer w.deinit();
+        for ([_][]const u8{ "a", "b" }) |name| try w.add(.{ .entry = .{ .name = name }, .method = .stored }, "hello");
+        try w.finish("");
+        try failsForGood(hold.zip.Stream, out.written(), &.{ .pass_over, .read });
+    }
 }
 
 /// Every path under `dir`, relative to it, links not followed.

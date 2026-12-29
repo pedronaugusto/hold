@@ -10,6 +10,9 @@ interface: Io.Reader,
 inner: *Io.Reader,
 /// Private: bytes still to give.
 left: u64,
+/// Private: `inner` failed: where it stands is not known, so every later read
+/// fails as well.
+input_failed: bool = false,
 failure: ?Error = null,
 
 pub const Error = error{
@@ -27,10 +30,12 @@ const vtable: Io.Reader.VTable = .{ .stream = stream, .discard = discard };
 
 fn stream(io_r: *Io.Reader, w: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
     const b: *Bounded = @fieldParentPtr("interface", io_r);
+    if (b.input_failed) return error.ReadFailed;
     if (b.left == 0) return error.EndOfStream;
     const n = b.inner.stream(w, limit.min(.limited64(b.left))) catch |e| switch (e) {
         error.EndOfStream => return b.truncated(),
-        else => |other| return other,
+        error.ReadFailed => return b.inputFailed(),
+        error.WriteFailed => return error.WriteFailed,
     };
     b.left -= n;
     return n;
@@ -38,10 +43,11 @@ fn stream(io_r: *Io.Reader, w: *Io.Writer, limit: Io.Limit) Io.Reader.StreamErro
 
 fn discard(io_r: *Io.Reader, limit: Io.Limit) Io.Reader.Error!usize {
     const b: *Bounded = @fieldParentPtr("interface", io_r);
+    if (b.input_failed) return error.ReadFailed;
     if (b.left == 0) return error.EndOfStream;
     const n = b.inner.discard(limit.min(.limited64(b.left))) catch |e| switch (e) {
         error.EndOfStream => return b.truncated(),
-        else => |other| return other,
+        error.ReadFailed => return b.inputFailed(),
     };
     b.left -= n;
     return n;
@@ -56,6 +62,11 @@ pub fn skip(r: *Io.Reader, n: u64) Io.Reader.Error!void {
         try r.discardAll(piece);
         rest -= piece;
     }
+}
+
+fn inputFailed(b: *Bounded) error{ReadFailed} {
+    b.input_failed = true;
+    return error.ReadFailed;
 }
 
 fn truncated(b: *Bounded) error{ReadFailed} {
