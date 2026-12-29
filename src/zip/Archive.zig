@@ -188,6 +188,10 @@ pub const ContentsError = error{
     /// AES tells all but one wrong password in 65,536 here, and ZipCrypto
     /// all but one in 256; the rest fail as the contents are read.
     WrongPassword,
+    /// An AES entry's HMAC is not its contents': they were changed. Told here
+    /// where the entry is so short that its decoder reads all of it as it
+    /// starts, and by `Contents.err` for any other.
+    AuthenticationFailed,
     /// A codec's header asks for more history than `Limits.window`.
     LimitExceeded,
     Truncated,
@@ -218,11 +222,17 @@ pub const Contents = struct {
 
     /// What was wrong with the entry, behind its reader's `ReadFailed`.
     pub fn err(c: *const Contents) ?Error {
+        if (c.beneath()) |e| return e;
+        if (c.decoder.failure()) |e| return e;
+        return c.checked.failure;
+    }
+
+    /// What was wrong with the entry's bytes before its decoder has them.
+    fn beneath(c: *const Contents) ?(Bounded.Error || aes.Error) {
         if (c.stored.failure) |e| return e;
         if (c.decrypt) |*d| if (d.failure) |e| return e;
         if (c.zipcrypto) |*d| if (d.failure) |e| return e;
-        if (c.decoder.failure()) |e| return e;
-        return c.checked.failure;
+        return null;
     }
 
     pub fn deinit(c: *Contents) void {
@@ -287,7 +297,10 @@ pub fn contents(a: *Archive, c: *Contents, record: Record, buffer: []u8, options
         },
         error.LimitExceeded => a.failContents(record.offset, .window_limit, error.LimitExceeded),
         error.Invalid => a.failContents(record.offset, .codec, error.Invalid),
-        error.ReadFailed => error.ReadFailed,
+        error.ReadFailed => switch (c.beneath() orelse return error.ReadFailed) {
+            error.AuthenticationFailed => a.failContents(record.offset, .authentication, error.AuthenticationFailed),
+            error.Truncated => a.failContents(record.offset, .truncated, error.Truncated),
+        },
         error.OutOfMemory => error.OutOfMemory,
     };
     // AE-2 entries carry no CRC: the MAC authenticates them instead.

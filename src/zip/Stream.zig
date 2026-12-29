@@ -191,7 +191,7 @@ fn openContents(s: *Stream, r: *const Record, descriptor: bool, zip64: bool) Nex
         },
         error.LimitExceeded => s.fail(.window_limit, error.LimitExceeded),
         error.Invalid => s.fail(.codec, error.Invalid),
-        error.ReadFailed => error.ReadFailed,
+        error.ReadFailed => if (!descriptor and c.bounded.failure != null) s.fail(.truncated, error.Truncated) else error.ReadFailed,
         error.OutOfMemory => error.OutOfMemory,
     };
     s.open = true;

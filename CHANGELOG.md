@@ -6,8 +6,19 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Breaking
+
+- `zip.Archive.ContentsError`, which `zip.Archive.contents` returns, has `AuthenticationFailed`: a `switch` over it
+  needs its arm.
+- `zip.Stream.Contents`, the type of a stream's private `contents_`, holds one more private field,
+  `zip.Stream.Contents.input_failed`.
+
 ### Fixed
 
+- What is wrong with an entry so short that its decoder reads all of it as it starts is told by its name: an AES entry
+  that was changed is `error.AuthenticationFailed` from `zip.Archive.contents` and `error.Corrupt` from an extraction, an
+  archive that ends inside one is `error.Truncated` from `zip.Stream.next`, and a 7z coder over the corrupt output of
+  another is `error.Corrupt` from `sevenz.Archive.contents`. `error.ReadFailed` is the input's failure alone.
 - On 32-bit targets a zstd skippable frame of any length its header can name is passed over, or refused with
   `error.Invalid` where the stream ends before it.
 - `zip.Stream`: contents whose input failed, in their data descriptor or before it, stay `error.ReadFailed` when they are

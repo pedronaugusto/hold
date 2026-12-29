@@ -363,3 +363,19 @@ test "7z: a header record given twice is refused, but for those passed over" {
     try std.testing.expectError(error.Invalid, openHand("abc", streams ++ crc ++ files ++ name ++ name ++ "\x00\x00", 1));
     try std.testing.expectError(error.Invalid, openHand("abc", streams ++ crc ++ files ++ name ++ attributes ++ attributes ++ "\x00\x00", 1));
 }
+
+test "7z: a coder whose input is corrupt as the folder opens is a corrupt entry" {
+    const gpa = std.testing.allocator;
+    // One entry "a" of two bytes: zstd over what LZMA2 gives of two packed
+    // bytes, the first a control byte LZMA2 has no meaning for.
+    const header = "\x01\x04\x06\x00\x01\x09\x02\x00\x07\x0b\x01\x00\x02" ++
+        "\x04\x04\xf7\x11\x01" ++ "\x21\x21\x01\x00" ++ "\x00\x01" ++
+        "\x0c\x02\x20\x00\x00\x05\x01\x11\x05\x00\x61\x00\x00\x00\x00\x00";
+    const bytes = try sevenzOf(gpa, "\x7f\x7f", header);
+    defer gpa.free(bytes);
+    var diagnostic: hold.Diagnostic = .{};
+    var archive = try hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = bytes }, .{ .diagnostic = &diagnostic });
+    defer archive.deinit();
+    try std.testing.expectError(error.Corrupt, archive.contents(archive.entries()[0], &.{}));
+    try std.testing.expectEqual(hold.Diagnostic.Reason.codec, diagnostic.reason);
+}

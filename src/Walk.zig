@@ -310,6 +310,7 @@ fn mapContents(e: ZipArchive.ContentsError) Error {
         error.UnsupportedEncryption => error.UnsupportedEncryption,
         error.PasswordRequired => error.PasswordRequired,
         error.WrongPassword => error.WrongPassword,
+        error.AuthenticationFailed => error.Corrupt,
         error.LimitExceeded => error.LimitExceeded,
         error.Truncated => error.Truncated,
         error.ReadFailed => error.ReadFailed,

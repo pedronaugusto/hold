@@ -248,6 +248,9 @@ fn openError(a: *const Archive, e: Cursor.FolderError, at: u64) OpenError {
         error.PasswordRequired => a.fail(at, .password_required, error.PasswordRequired),
         error.Invalid => a.fail(at, .header_field, error.Invalid),
         error.LimitExceeded => a.fail(at, .window_limit, error.LimitExceeded),
+        error.Corrupt => a.fail(at, .codec, error.Corrupt),
+        error.WrongPassword => a.fail(at, .authentication, error.WrongPassword),
+        error.Truncated => a.fail(at, .truncated, error.Truncated),
         error.Canceled => error.Canceled,
         error.ReadFailed => error.ReadFailed,
         error.OutOfMemory => error.OutOfMemory,
@@ -361,7 +364,8 @@ pub const ContentsError = error{
     /// A codec's header asks for more history than `Limits.window`.
     LimitExceeded,
     /// An earlier entry of the folder, decoded to reach this one, failed:
-    /// `err()` says how.
+    /// `err()` says how. Or what one of its coders gives the next, which
+    /// reads it as the folder is opened.
     Corrupt,
     Truncated,
     /// A read of the folder's packed streams was canceled, or the
@@ -445,6 +449,10 @@ fn contentsOpenError(a: *Archive, e: Cursor.FolderError, item: Item) ContentsErr
         error.PasswordRequired => a.failEntry(item, .password_required, error.PasswordRequired),
         error.Invalid => a.failEntry(item, .header_field, error.Invalid),
         error.LimitExceeded => a.failEntry(item, .window_limit, error.LimitExceeded),
+        error.Corrupt => a.failEntry(item, .codec, error.Corrupt),
+        // The password or the stream: nothing tells which.
+        error.WrongPassword => a.failEntry(item, .authentication, error.Corrupt),
+        error.Truncated => a.failEntry(item, .truncated, error.Truncated),
         error.Canceled => error.Canceled,
         error.ReadFailed => error.ReadFailed,
         error.OutOfMemory => error.OutOfMemory,
@@ -498,7 +506,7 @@ pub const Cursor = struct {
     /// A stream a coder reads, and its length.
     const Input = struct { reader: *Io.Reader, len: u64 };
 
-    const FolderError = error{ Invalid, UnsupportedMethod, UnsupportedEncryption, PasswordRequired, LimitExceeded, Canceled, ReadFailed, OutOfMemory };
+    const FolderError = error{ Invalid, UnsupportedMethod, UnsupportedEncryption, PasswordRequired, LimitExceeded, Corrupt, WrongPassword, Truncated, Canceled, ReadFailed, OutOfMemory };
 
     /// Whether the output is at or before substream `k` of `folder`, and
     /// nothing in the folder failed: its input neither, after which the
@@ -522,8 +530,17 @@ pub const Cursor = struct {
         };
         for (f.coders) |cd| if (cd.id == coder.bcj2 and cd.ins != 4) return error.Invalid;
         errdefer c.close();
-        // A decoder that reads its input as it starts, canceled there.
-        const top = c.output(a, s, starts, f, f.main_out, 0) catch |e| return if (c.canceled()) error.Canceled else e;
+        // A decoder may read its input as it starts: what failed there is
+        // what is beneath it.
+        const top = c.output(a, s, starts, f, f.main_out, 0) catch |e| return if (e != error.ReadFailed) e else switch (c.failure(null)) {
+            error.Canceled => error.Canceled,
+            error.Truncated => error.Truncated,
+            error.WrongPassword => error.WrongPassword,
+            error.LimitExceeded => error.LimitExceeded,
+            error.OutOfMemory => error.OutOfMemory,
+            error.ReadFailed => error.ReadFailed,
+            else => error.Corrupt,
+        };
         c.out = top.reader;
         c.folder = index;
     }

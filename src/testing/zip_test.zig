@@ -654,3 +654,50 @@ test "contents whose input failed stay a failed read, at their end and inside th
         for (0..2) |_| try std.testing.expectError(error.ReadFailed, st.next());
     }
 }
+
+test "an AES entry of two bytes that was changed says so, by every method" {
+    const gpa = std.testing.allocator;
+    for ([_]hold.zip.Method{ .stored, .deflate, .zstd, .lzma, .xz }) |method| {
+        const compressed = try compress(gpa, method, "hi");
+        defer gpa.free(compressed);
+        // Shorter than the longest frame header, all of which is looked for.
+        if (method == .zstd) try std.testing.expect(compressed.len < 18);
+        for ([_]usize{ 0, compressed.len - 1 }) |at| {
+            const bytes = try encryptedZip(gpa, method, compressed, "hi".len);
+            defer gpa.free(bytes);
+            {
+                var archive = try hold.zip.Archive.open(gpa, .{ .memory = bytes }, .{});
+                defer archive.deinit();
+                // Behind the salt and the verifier.
+                storedBytes(bytes, archive.find("a").?)[16 + 2 + at] ^= 1;
+            }
+            const changed = readEntry(gpa, bytes, "a");
+            switch (method) {
+                .stored, .zstd => try std.testing.expectError(error.AuthenticationFailed, changed),
+                // Their codec may find it first.
+                else => if (changed) |_| return error.TestUnexpectedResult else |e| try std.testing.expect(e != error.ReadFailed),
+            }
+        }
+    }
+}
+
+test "a zip read forward that ends inside a short entry is truncated, by every method" {
+    const gpa = std.testing.allocator;
+    for ([_]hold.zip.Method{ .stored, .deflate, .zstd, .lzma, .xz }) |method| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+        defer zw.deinit();
+        try zw.add(.{ .entry = .{ .name = "a" }, .method = method }, "hi");
+        try zw.finish("");
+        const data_end = std.mem.findLast(u8, out.written(), "PK\x01\x02").?;
+        var in: std.Io.Reader = .fixed(out.written()[0 .. data_end - 1]);
+        var st: hold.zip.Stream = .init(gpa, &in, &.{}, .{});
+        defer st.deinit();
+        var got: [8]u8 = undefined;
+        if (st.next()) |_| {
+            try std.testing.expectError(error.ReadFailed, st.contents().readSliceShort(&got));
+            try std.testing.expectEqual(error.Truncated, st.err().?);
+        } else |e| try std.testing.expectEqual(error.Truncated, e);
+    }
+}
