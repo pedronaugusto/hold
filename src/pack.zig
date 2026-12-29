@@ -349,7 +349,7 @@ const Packer = struct {
                     try p.add(e, null);
                     p.summary.directories += 1;
                 }
-                const below = try dir.openDir(p.io, base, .{ .iterate = true, .follow_symlinks = false });
+                const below = dir.openDir(p.io, base, .{ .iterate = true, .follow_symlinks = false }) catch |err| return platform.noFollow(p.io, dir, base, err);
                 errdefer below.close(p.io);
                 try p.enter(.{ .ours = .init(below) }, p.path.items.len);
             },
@@ -415,9 +415,9 @@ const Packer = struct {
     /// The file `base` with its contents: opened without following a link,
     /// and its length asked of what was opened.
     fn file(p: *Packer, dir: Io.Dir, base: []const u8, entry: Entry) Error!void {
-        const f = dir.openFile(p.io, base, .{ .follow_symlinks = false }) catch |err| switch (err) {
+        const f = dir.openFile(p.io, base, .{ .follow_symlinks = false }) catch |err| switch (platform.noFollow(p.io, dir, base, err)) {
             error.SymLinkLoop => return p.fail(.special, error.Special),
-            else => return err,
+            else => |other| return other,
         };
         defer f.close(p.io);
         const stat = try f.stat(p.io);

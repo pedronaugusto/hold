@@ -1013,7 +1013,7 @@ const Extraction = struct {
     /// the link itself, which a create under it finds empty, so what it opened is asked. Opened
     /// to be read where a batch syncs it: a handle Linux opens for its path alone takes no sync.
     fn openReal(x: *Extraction, d: Io.Dir, part: []const u8) OpenRealError!Io.Dir {
-        const next = try d.openDir(x.io, part, .{ .follow_symlinks = false, .iterate = x.options.level != .none });
+        const next = d.openDir(x.io, part, .{ .follow_symlinks = false, .iterate = x.options.level != .none }) catch |err| return platform.noFollow(x.io, d, part, err);
         if (builtin.target.os.tag != .windows) return next;
         errdefer next.close(x.io);
         if ((try airlock.stat(x.io, next, "", .{})).kind == .sym_link) return error.NotDir;

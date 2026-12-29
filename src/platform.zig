@@ -1,7 +1,8 @@
 //! The system calls std has no name for, or has and does not make: setting an
 //! extended attribute on an open file, giving a name an owner, and asking a
-//! file where its holes are. Everything else hold asks of a system goes
-//! through `std.Io` or airlock.
+//! file where its holes are; and an open refused for a link, which std does
+//! not name everywhere. Everything else hold asks of a system goes through
+//! `std.Io` or airlock.
 const std = @import("std");
 const builtin = @import("builtin");
 const aegis = @import("aegis");
@@ -89,6 +90,21 @@ pub fn setOwner(dir: std.Io.Dir, base: []const u8, uid: ?std.Io.File.Uid, gid: ?
 fn chown(dir: std.Io.Dir.Handle, name: [:0]const u8, uid: std.Io.File.Uid, gid: std.Io.File.Gid) std.posix.E {
     if (comptime is_linux) return linux.errno(linux.fchownat(dir, name.ptr, uid, gid, linux.AT.SYMLINK_NOFOLLOW));
     return std.c.errno(std.c.fchownat(dir, name.ptr, uid, gid, std.c.AT.SYMLINK_NOFOLLOW));
+}
+
+/// `err`, from an open of `path` in `dir` that follows no link, as
+/// `error.SymLinkLoop` where it is the open refusing one. Linux and macOS
+/// refuse with ELOOP, which std names so; FreeBSD refuses with EMLINK and
+/// NetBSD with EFTYPE, which std leaves `error.Unexpected`: there the name is
+/// looked at, unfollowed, and a link alone turns the error.
+pub fn noFollow(io: std.Io, dir: std.Io.Dir, path: []const u8, err: anytype) @TypeOf(err) {
+    switch (builtin.target.os.tag) {
+        .freebsd, .netbsd => {},
+        else => return err,
+    }
+    if (err != error.Unexpected) return err;
+    const found = dir.statFile(io, path, .{ .follow_symlinks = false }) catch |failed| return if (failed == error.Canceled) error.Canceled else err;
+    return if (found.kind == .sym_link) error.SymLinkLoop else err;
 }
 
 const darwin = struct {

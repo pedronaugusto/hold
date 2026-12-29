@@ -16,6 +16,7 @@ const Archive = @import("Archive.zig");
 const Writer = @import("Writer.zig");
 const Limits = @import("../Limits.zig");
 const Diagnostic = @import("../Diagnostic.zig");
+const platform = @import("../platform.zig");
 
 pub const Options = struct {
     /// What the old archive may declare: it is opened as `zip.Archive` opens
@@ -51,7 +52,7 @@ pub const FinishError = Writer.EndError || Io.File.SetLengthError || airlock.Pen
 /// archive. An archive appended to twice at once keeps the entries of the one
 /// finished last; a caller that may do so holds a lock of its own.
 pub fn open(a: *Append, io: Io, gpa: Allocator, dir: Io.Dir, sub_path: []const u8, options: Options) OpenError!void {
-    const old = try dir.openFile(io, sub_path, .{ .follow_symlinks = false });
+    const old = dir.openFile(io, sub_path, .{ .follow_symlinks = false }) catch |err| return platform.noFollow(io, dir, sub_path, err);
     defer old.close(io);
     var reader = old.reader(io, &a.buffer);
     a.io = io;
