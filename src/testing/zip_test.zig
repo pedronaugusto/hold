@@ -231,7 +231,7 @@ test "an AES entry reads to its end by every method, and stays at it" {
     defer password.deinit(gpa);
     try password.replace("hold");
     const plain = "sealed contents, sealed contents, sealed contents";
-    for ([_]hold.zip.Method{ .stored, .deflate, .zstd, .lzma, .xz }) |method| {
+    for ([_]hold.zip.Method{ .stored, .deflate, .zstd, .lzma, .xz, .bzip2 }) |method| {
         const compressed = try compress(gpa, method, plain);
         defer gpa.free(compressed);
         const bytes = try encryptedZip(gpa, method, compressed, plain.len);
@@ -302,7 +302,7 @@ test "a zip writer is released after an entry that failed, wherever it did" {
     const gpa = std.testing.allocator;
     const Method = hold.zip.Method;
     // Fewer contents than the header's size.
-    for ([_]Method{ .stored, .deflate, .zstd, .lzma, .xz }) |method| {
+    for ([_]Method{ .stored, .deflate, .zstd, .lzma, .xz, .bzip2 }) |method| {
         var out: std.Io.Writer.Allocating = .init(gpa);
         defer out.deinit();
         var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
@@ -313,7 +313,7 @@ test "a zip writer is released after an entry that failed, wherever it did" {
     }
     // An output with room for the 31-byte local header and little more: it
     // fails as the compressed bytes staged last are flushed.
-    for ([_]Method{ .deflate, .zstd, .lzma, .xz }) |method| {
+    for ([_]Method{ .deflate, .zstd, .lzma, .xz, .bzip2 }) |method| {
         var space: [33]u8 = undefined;
         var out: std.Io.Writer = .fixed(&space);
         var zw: hold.zip.Writer = .init(gpa, &out, .{});
@@ -323,7 +323,7 @@ test "a zip writer is released after an entry that failed, wherever it did" {
         try std.testing.expectError(error.WriteFailed, zw.end());
     }
     // The same in `add`, with and without an entry before.
-    for ([_]Method{ .stored, .deflate, .zstd, .lzma, .xz }) |method| {
+    for ([_]Method{ .stored, .deflate, .zstd, .lzma, .xz, .bzip2 }) |method| {
         for ([_]bool{ false, true }) |before| {
             var space: [256]u8 = undefined;
             var out: std.Io.Writer = .fixed(&space);
@@ -436,7 +436,7 @@ test "an entry whose method warp has no encoder for writes nothing, and the next
     defer out.deinit();
     var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
     defer zw.deinit();
-    try std.testing.expectError(error.UnsupportedMethod, zw.begin(.{ .entry = .{ .name = "a" }, .method = .bzip2 }));
+    try std.testing.expectError(error.UnsupportedMethod, zw.begin(.{ .entry = .{ .name = "a" }, .method = .ppmd }));
     try std.testing.expectEqual(@as(usize, 0), out.written().len);
     const w = try zw.begin(.{ .entry = .{ .name = "b" } });
     try w.writeAll("contents");
@@ -504,7 +504,7 @@ test "a zip is read forward from an input with no buffer, sizes in descriptors t
     defer out.deinit();
     var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
     defer zw.deinit();
-    for ([_]hold.zip.Method{ .deflate, .zstd, .lzma, .xz }) |method| {
+    for ([_]hold.zip.Method{ .deflate, .zstd, .lzma, .xz, .bzip2 }) |method| {
         const w = try zw.begin(.{ .entry = .{ .name = "a" }, .method = method });
         try w.writeAll(plain);
         try zw.end();
@@ -521,7 +521,7 @@ test "a zip is read forward from an input with no buffer, sizes in descriptors t
         var fr = file.reader(io, input_buffer);
         var st: hold.zip.Stream = .init(gpa, &fr.interface, &.{}, .{});
         defer st.deinit();
-        for ("abababab") |name| {
+        for ("ababababab") |name| {
             const e = (try st.next()).?;
             try std.testing.expectEqualStrings(&.{name}, e.entry.name);
             var buf: [64]u8 = undefined;
@@ -538,10 +538,10 @@ test "contents read forward fill a buffer of just their size, and none for an em
     defer out.deinit();
     var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
     defer zw.deinit();
-    for ([_]hold.zip.Method{ .stored, .deflate, .zstd, .lzma, .xz }) |method| try zw.add(.{ .entry = .{ .name = "a" }, .method = method }, plain);
+    for ([_]hold.zip.Method{ .stored, .deflate, .zstd, .lzma, .xz, .bzip2 }) |method| try zw.add(.{ .entry = .{ .name = "a" }, .method = method }, plain);
     try zw.add(.{ .entry = .{ .name = "a" } }, "");
     // Its size known only after it.
-    for ([_]hold.zip.Method{ .deflate, .zstd, .lzma, .xz }) |method| {
+    for ([_]hold.zip.Method{ .deflate, .zstd, .lzma, .xz, .bzip2 }) |method| {
         const w = try zw.begin(.{ .entry = .{ .name = "a" }, .method = method });
         try w.writeAll(plain);
         try zw.end();
@@ -551,7 +551,7 @@ test "contents read forward fill a buffer of just their size, and none for an em
     var in: std.Io.Reader = .fixed(out.written());
     var st: hold.zip.Stream = .init(gpa, &in, &.{}, .{});
     defer st.deinit();
-    for ([_][]const u8{ plain, plain, plain, plain, plain, "", plain, plain, plain, plain }) |want| {
+    for ([_][]const u8{ plain, plain, plain, plain, plain, plain, "", plain, plain, plain, plain, plain }) |want| {
         _ = (try st.next()).?;
         var buf: [plain.len]u8 = undefined;
         var w: std.Io.Writer = .fixed(buf[0..want.len]);
@@ -632,7 +632,7 @@ test "contents whose input failed stay a failed read, at their end and inside th
 
 test "an AES entry of two bytes that was changed says so, by every method" {
     const gpa = std.testing.allocator;
-    for ([_]hold.zip.Method{ .stored, .deflate, .zstd, .lzma, .xz }) |method| {
+    for ([_]hold.zip.Method{ .stored, .deflate, .zstd, .lzma, .xz, .bzip2 }) |method| {
         const compressed = try compress(gpa, method, "hi");
         defer gpa.free(compressed);
         // Shorter than the longest frame header, all of which is looked for.
@@ -658,7 +658,7 @@ test "an AES entry of two bytes that was changed says so, by every method" {
 
 test "a zip read forward that ends inside a short entry is truncated, by every method" {
     const gpa = std.testing.allocator;
-    for ([_]hold.zip.Method{ .stored, .deflate, .zstd, .lzma, .xz }) |method| {
+    for ([_]hold.zip.Method{ .stored, .deflate, .zstd, .lzma, .xz, .bzip2 }) |method| {
         var out: std.Io.Writer.Allocating = .init(gpa);
         defer out.deinit();
         var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});

@@ -44,13 +44,14 @@ pub const Zip64 = enum {
 
 pub const Header = struct {
     entry: Entry,
-    /// Stored, DEFLATE, zstd, LZMA or xz: warp encodes no other. DEFLATE is
-    /// what every reader has.
+    /// Stored, DEFLATE, zstd, LZMA, xz or bzip2: warp encodes no other.
+    /// DEFLATE is what every reader has.
     method: Method = .deflate,
     /// warp's level for the method: DEFLATE 0-12, zstd 1-22, LZMA and xz
-    /// 0-9; null is its default, 6 or for zstd 3. LZMA and xz hold ten
-    /// times or so of their dictionary while they compress: 8 MiB at level
-    /// 6, or `size` where that is less.
+    /// 0-9, bzip2 1-9; null is its default, 6, or for zstd 3 and for bzip2
+    /// 9. LZMA and xz hold ten times or so of their dictionary while they
+    /// compress: 8 MiB at level 6, or `size` where that is less. bzip2 holds
+    /// 0.9 MB for each level.
     level: ?i32 = null,
     /// The contents' length, when known before them.
     size: ?u64 = null,

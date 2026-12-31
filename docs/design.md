@@ -13,7 +13,7 @@ those packages depends on hold.
 | Question | Decision | Why |
 |---|---|---|
 | Codecs | warp only, called by method. A method warp lacks is `error.UnsupportedMethod`, the method on the `Diagnostic`, and reads once warp has it. | One owner per job. Through warp hold reads stored, DEFLATE, Deflate64 (streamed), zstd, bzip2, LZMA and LZMA2 (raw, properties given apart: zip method 14 and 7z), xz, and xz's filters as readers of their own (7z's Delta and branch converters). |
-| bzip2 | Read only. | warp decodes bzip2 and has no encoder. A zip entry or a 7z folder is written with it once warp has one: the method's name is all hold adds. |
+| bzip2 | Both ways, for a zip entry and a 7z folder. Its level is the size of a block, 9 unless asked. | libarchive and the Rust crate write it. A reader's memory follows the level, 4 bytes for each of a block's, and the bytes are bzip2 1.0.8's. |
 | Streaming | Every reader and writer works on `std.Io.Reader` and `std.Io.Writer`, one entry at a time; an entry's contents are a reader of exactly its size. Only a zip's central directory and a 7z header are held in memory, bounded by `Limits.directory`; what a 7z header describes in a byte or less (folders, substreams, packed streams, coders) is bounded by `Limits.entries` too. An extraction keeps the names of what it writes and its links' targets, in all no more than `Limits.directory`. | A forward tar or zip read works on a pipe. Holding the directory is what every rival does: metadata, not contents. |
 | zip reading | Two readers: `zip.Archive` reads the central directory (a file or memory, random access); `zip.Stream` reads local headers forward, for pipes. `zip.Stream` refuses a stored entry with a data descriptor, and an encrypted one (`error.Unsupported`). | A stored entry's end with a descriptor cannot be found forward: scanning for the descriptor's signature is ambiguous, since it may occur in the data. |
 | zip features | ZIP64 and data descriptors both ways; the UTF-8 flag (bit 11); Info-ZIP's Unicode path (0x7075, used when its CRC matches the header name); extended timestamps (0x5455); NTFS times (0x000a); Info-ZIP Unix uid and gid (0x7875); comments; an entry's compressed bytes written as they are (`zip.Writer.beginRaw`). Bytes before the archive (a self-extractor's program) are skipped. | The set libarchive, Go and the Rust crate read. git, and so relic, writes 0x5455 and ZIP64. |
@@ -75,7 +75,7 @@ save the copy and lose the archive when the machine stops between the first new 
 last. An entry that takes an old one's name replaces it in the directory; the old bytes stay.
 
 **7z, written.** Files are packed together in solid folders of up to `solid` bytes, with
-LZMA2, LZMA, zstd, DEFLATE or no codec, and the header is compressed as 7-Zip's is. The
+LZMA2, LZMA, zstd, DEFLATE, bzip2 or no codec, and the header is compressed as 7-Zip's is. The
 signature header names where the header is, so it is written last: the output is a file that
 can be written at an offset, or memory. Not written: encryption, and the filters of
 executables.

@@ -33,10 +33,12 @@ const count = 24;
 fn headerOf(i: usize, name: *[16]u8) !hold.zip.Writer.Header {
     return .{
         .entry = .{ .name = try std.mem.print(name, "entry-{d}", .{i}) },
-        .method = switch (i % 4) {
+        .method = switch (i % 6) {
             0 => .deflate,
             1 => .zstd,
             2 => .stored,
+            3 => .bzip2,
+            4 => .xz,
             else => .lzma,
         },
         .level = 1,
@@ -139,7 +141,7 @@ test "an entry at fault is the one after those written, and the rest are release
     var p: Parallel = .init(&zw, std.testing.io, .{});
     defer p.deinit();
     try p.add(.{ .entry = .{ .name = "a" } }, "contents");
-    try p.add(.{ .entry = .{ .name = "b" }, .method = .bzip2 }, "contents");
+    try p.add(.{ .entry = .{ .name = "b" }, .method = .ppmd }, "contents");
     try p.add(.{ .entry = .{ .name = "c" } }, "contents");
     // Left unfilled.
     _ = try p.room(.{ .entry = .{ .name = "d" }, .size = 100 });

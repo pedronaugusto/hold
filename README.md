@@ -127,7 +127,7 @@ hostile-input rules.
   ZipCrypto is read, for old archives, and not written: it protects next to
   nothing and authenticates nothing. PKWARE's strong encryption and AES-192
   are refused by name.
-  Methods: stored, DEFLATE, zstd, LZMA and xz both ways; Deflate64 and bzip2
+  Methods: stored, DEFLATE, zstd, LZMA, xz and bzip2 both ways; Deflate64
   read. PPMd is refused by name. `hold.zip.Parallel` compresses entries side
   by side within a bound on memory, and the archive is the same however many
   tasks do it. A name without the UTF-8 flag is UTF-8 when it is
@@ -139,7 +139,7 @@ hostile-input rules.
   zstd, Delta and the BCJ filters (x86, PowerPC, IA-64, ARM, ARM Thumb,
   SPARC, ARM64, RISC-V) and BCJ2, its four streams read side by side.
   PPMd and self-extracting archives are refused. Written: solid folders of
-  LZMA2, LZMA, zstd, DEFLATE or stored files, the header compressed, into a
+  LZMA2, LZMA, zstd, DEFLATE, bzip2 or stored files, the header compressed, into a
   file or memory, since a 7z's start is written last. 7-Zip itself does not
   read zstd there; 7-Zip ZS and libarchive do. Nothing is encrypted or
   filtered there.

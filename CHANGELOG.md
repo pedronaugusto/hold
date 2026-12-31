@@ -6,6 +6,15 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Breaking
+
+- `sevenz.Writer.Method` has `bzip2`: a `switch` over it needs its arm.
+
+### Added
+
+- bzip2 is written: `zip.Writer`, `zip.Parallel` and `pack` take `.method = .bzip2` for a zip's entries, and
+  `sevenz.Writer` for a 7z's folders, its level from 1 to 9.
+
 ## [0.5.0] - 2026-12-29
 
 ### Breaking

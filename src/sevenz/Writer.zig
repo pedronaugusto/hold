@@ -46,12 +46,12 @@ pub const Output = union(enum) {
 /// What a folder's bytes are compressed with. 7-Zip reads all but zstd, which
 /// is an ID of 7-Zip ZS's that libarchive and hold read too: 7-Zip itself has
 /// no zstd in a 7z.
-pub const Method = enum { lzma2, lzma, zstd, deflate, copy };
+pub const Method = enum { lzma2, lzma, zstd, deflate, bzip2, copy };
 
 pub const Options = struct {
     method: Method = .lzma2,
-    /// warp's level for the method: LZMA 0-9, zstd 1-22, DEFLATE 0-12; null
-    /// is its default. LZMA holds ten times or so of its dictionary while
+    /// warp's level for the method: LZMA 0-9, zstd 1-22, DEFLATE 0-12, bzip2
+    /// 1-9; null is its default. LZMA holds ten times or so of its dictionary while
     /// it compresses: 8 MiB at level 6.
     level: ?i32 = null,
     /// Files are packed together until a folder holds this many bytes. More
@@ -382,13 +382,14 @@ fn writeFolder(out: *Io.Writer, method: Method, level: ?i32, folder: Folder) Io.
         .lzma => coder.lzma,
         .zstd => coder.zstd,
         .deflate => coder.deflate,
+        .bzip2 => coder.bzip2,
     };
     var id_bytes: [4]u8 = undefined;
     std.mem.writeInt(u32, &id_bytes, method_id, .big);
     const lead: u8 = @min(@clz(method_id) / 8, 3);
     var properties: [5]u8 = undefined;
     const properties_len: u8 = switch (method) {
-        .copy, .deflate => 0,
+        .copy, .deflate, .bzip2 => 0,
         .lzma2 => blk: {
             properties[0] = dictionaryByte(folder.dictionary);
             break :blk 1;
@@ -608,6 +609,7 @@ fn openFolder(w: *Writer, declared: ?u64) error{ OutOfMemory, WriteFailed }!void
     w.encoder.?.init(w.gpa, switch (w.options.method) {
         .copy => .{ .method = .stored },
         .deflate => .{ .method = .deflate },
+        .bzip2 => .{ .method = .bzip2 },
         .zstd => .{ .method = .zstd },
         .lzma => .{ .lzma = .{ .properties = options.properties, .dictionary = options.dictionary } },
         .lzma2 => .{ .lzma2 = .{ .dictionary = options.dictionary } },

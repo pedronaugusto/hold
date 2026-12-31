@@ -62,8 +62,11 @@ fn compressed(how: hold.Any.Compression, bytes: []const u8) ![]u8 {
             defer engine.deinit();
             try write(&engine, warp.lz4.Compress, &out.writer, bytes);
         },
-        // warp has no encoder: the empty stream, by hand.
-        .bzip2 => try out.writer.writeAll("BZh9\x17\x72\x45\x38\x50\x90\x00\x00\x00\x00"),
+        .bzip2 => {
+            var engine = try warp.bzip2.Compress.init(gpa, .{ .level = 1 });
+            defer engine.deinit();
+            try write(&engine, warp.bzip2.Compress, &out.writer, bytes);
+        },
     }
     return out.toOwnedSlice();
 }
@@ -89,7 +92,7 @@ fn openRead(input: hold.Any.Input, options: hold.Any.Options) (hold.Any.OpenErro
     return readAll(&any);
 }
 
-const wrappers = [_]hold.Any.Compression{ .gzip, .zstd, .xz, .lz4 };
+const wrappers = [_]hold.Any.Compression{ .gzip, .zstd, .xz, .lz4, .bzip2 };
 
 test "a tar opens by its content from memory, a file and a pipe, plain or compressed" {
     const contents: [80_000]u8 = @splat('a');
@@ -97,7 +100,7 @@ test "a tar opens by its content from memory, a file and a pipe, plain or compre
     defer gpa.free(plain);
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    for ([_]?hold.Any.Compression{ null, .gzip, .zstd, .xz, .lz4 }) |how| {
+    for ([_]?hold.Any.Compression{ null, .gzip, .zstd, .xz, .lz4, .bzip2 }) |how| {
         const bytes = if (how) |h| try compressed(h, plain) else try gpa.dupe(u8, plain);
         defer gpa.free(bytes);
         try std.testing.expectEqual(contents.len + 3, try openRead(.{ .memory = bytes }, .{}));

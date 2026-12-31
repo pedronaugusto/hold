@@ -379,13 +379,14 @@ pub const Encoder = struct {
         zstd: struct { engine: warp.zstd.Compress, writer: warp.zstd.Compress.Writer },
         lzma: struct { engine: warp.lzma.Compress, writer: warp.lzma.Compress.Writer },
         xz: struct { engine: warp.xz.Compress, writer: warp.xz.Compress.Writer },
+        bzip2: struct { engine: warp.bzip2.Compress, writer: warp.bzip2.Compress.Writer },
     };
 
     const staging_len = 16 * 1024;
 
     pub const Options = struct {
         /// warp's level for the method: DEFLATE 0-12, zstd 1-22, LZMA and xz
-        /// 0-9; null is the method's default.
+        /// 0-9, bzip2 1-9; null is the method's default.
         level: ?i32 = null,
         /// The contents' length when known: zstd writes it in its frame, and
         /// LZMA and xz keep no more history than it.
@@ -447,6 +448,16 @@ pub const Encoder = struct {
                 e.state = .{ .xz = .{ .engine = engine, .writer = undefined } };
                 e.state.xz.writer = .init(&e.state.xz.engine, output, e.staging);
             },
+            .bzip2 => {
+                e.staging = try gpa.alloc(u8, staging_len);
+                errdefer gpa.free(e.staging);
+                const engine = warp.bzip2.Compress.init(gpa, bzip2Options(options)) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.InvalidOptions => aegis.assert.never("a level from 1 to 9 is valid"),
+                };
+                e.state = .{ .bzip2 = .{ .engine = engine, .writer = undefined } };
+                e.state.bzip2.writer = .init(&e.state.bzip2.engine, output, e.staging);
+            },
             else => return error.UnsupportedMethod,
         }
     }
@@ -464,6 +475,7 @@ pub const Encoder = struct {
             .deflate => staging_len +| warp.Deflate.memory(deflateOptions(options)),
             .zstd => staging_len +| warp.zstd.Compress.memory(zstdOptions(options)),
             .lzma, .xz => lzmaMemory(options.level, lzmaOptions(options.level, options.size).dictionary),
+            .bzip2 => staging_len +| warp.bzip2.Compress.memory(bzip2Options(options)),
             else => 0,
         };
     }
@@ -476,6 +488,10 @@ pub const Encoder = struct {
 
     fn deflateOptions(options: Encoder.Options) warp.Deflate.Options {
         return .{ .level = @intCast(std.math.clamp(options.level orelse 6, 0, 12)), .container = .raw }; // safe: from 0 to 12
+    }
+
+    fn bzip2Options(options: Encoder.Options) warp.bzip2.Compress.Options {
+        return .{ .level = @intCast(std.math.clamp(options.level orelse 9, 1, 9)) }; // safe: from 1 to 9
     }
 
     fn zstdOptions(options: Encoder.Options) warp.zstd.Compress.Options {
@@ -500,7 +516,7 @@ pub const Encoder = struct {
         switch (e.state) {
             .stored => {},
             .deflate => |*s| s.engine.deinit(),
-            inline .zstd, .lzma, .xz => |*s| s.engine.deinit(),
+            inline .zstd, .lzma, .xz, .bzip2 => |*s| s.engine.deinit(),
         }
         e.gpa.free(e.staging);
         e.* = undefined;
@@ -516,7 +532,7 @@ pub const Encoder = struct {
     pub fn writer(e: *Encoder) *Io.Writer {
         return switch (e.state) {
             .stored => |w| w,
-            inline .deflate, .zstd, .lzma, .xz => |*s| &s.writer.interface,
+            inline .deflate, .zstd, .lzma, .xz, .bzip2 => |*s| &s.writer.interface,
         };
     }
 
@@ -524,7 +540,7 @@ pub const Encoder = struct {
     pub fn finish(e: *Encoder) Io.Writer.Error!void {
         switch (e.state) {
             .stored => {},
-            inline .deflate, .zstd, .lzma, .xz => |*s| try s.writer.finish(),
+            inline .deflate, .zstd, .lzma, .xz, .bzip2 => |*s| try s.writer.finish(),
         }
     }
 };
@@ -535,7 +551,7 @@ test "a method warp lacks is refused by name" {
     try std.testing.expectError(error.UnsupportedMethod, d.init(std.testing.allocator, .{ .method = .ppmd }, &in, .{}));
     var e: Encoder = undefined;
     var out: Io.Writer = .failing;
-    try std.testing.expectError(error.UnsupportedMethod, e.init(std.testing.allocator, .{ .method = .bzip2 }, &out, .{}));
+    try std.testing.expectError(error.UnsupportedMethod, e.init(std.testing.allocator, .{ .method = .ppmd }, &out, .{}));
 }
 
 test "a dictionary is no greater than the contents, and one LZMA2 can name" {
