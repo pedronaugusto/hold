@@ -33,7 +33,8 @@ in its `# ` lines, why.
   libarchive's x86 test program (`7zip_bcj2_copy_1.7z`) by 7-Zip 26.05 with
   `-mf=BCJ2` (BCJ2 over LZMA2 and LZMA, its header encoded).
 - `libarchive/7zip_*`: the 7z archives of libarchive 3.8.1's test suite;
-  its three self-extractors are left out (hold reads no self-extractor).
+  of its three self-extractors the one with a small program (its manifest by
+  libarchive 3.8.11).
 
 - `ar/`: two files, one with a long name, by Apple's `ar` (`apple.ar`, BSD's
   long names) and by LLVM's (`llvm-gnu.ar`, GNU's table of names).

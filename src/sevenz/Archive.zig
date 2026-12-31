@@ -30,6 +30,10 @@ pub const Options = struct {
     /// For AES-encrypted folders, and an encrypted header. The key derived
     /// from it is kept until `deinit`, which erases it.
     password: ?*const aegis.SecretBytes = null,
+    /// How far into a program (one of Windows, ELF or Mach-O) the archive of
+    /// a self-extractor is looked for, as far as 7-Zip looks. Zero opens no
+    /// self-extractor.
+    program: Limits.Bytes = .literal("8MiB"),
 };
 
 /// The coders 7z names, by their IDs.
@@ -87,6 +91,9 @@ io: Io,
 gpa: Allocator,
 source: Source,
 options: Options,
+/// Bytes before the archive proper (a self-extractor's program), which
+/// every offset the archive records is counted from.
+base: u64 = 0,
 /// Private: the header's structures, names and the decoded header.
 arena: std.heap.ArenaAllocator,
 streams: header.Streams = .{},
@@ -136,10 +143,13 @@ pub fn open(io: Io, gpa: Allocator, source: Source, options: Options) OpenError!
         error.Truncated => a.fail(0, .signature, error.Invalid),
         error.ReadFailed => error.ReadFailed,
     };
-    const start = header.parseStart(&start_bytes) catch return a.fail(0, .signature, error.Invalid);
+    const start = if (isProgram(&start_bytes))
+        try a.findStart(size)
+    else
+        header.parseStart(&start_bytes) catch return a.fail(0, .signature, error.Invalid);
     // An empty archive has no header.
     if (start.len == 0) return a;
-    const at = std.math.add(u64, header.start_len, start.offset) catch return a.fail(8, .header_field, error.Invalid);
+    const at = std.math.add(u64, a.base + header.start_len, start.offset) catch return a.fail(a.base + 8, .header_field, error.Invalid);
     if (at > size or start.len > size - at) return a.fail(at, .truncated, error.Truncated);
     if (Limits.over(options.limits.directory, start.len)) return a.fail(at, .directory_limit, error.LimitExceeded);
     const bytes = try a.arena.allocator().alloc(u8, @intCast(start.len));
@@ -168,6 +178,40 @@ pub fn deinit(a: *Archive) void {
 /// The archive's entries, in order.
 pub fn entries(a: *const Archive) []const Item {
     return a.items;
+}
+
+/// Whether the source starts as a program of Windows (`MZ`), of ELF, or a
+/// Mach-O of one architecture or several: what a self-extractor is.
+fn isProgram(head: *const [header.start_len]u8) bool {
+    if (std.mem.startsWith(u8, head, "MZ")) return true;
+    const magics = [_][]const u8{ "\x7fELF", "\xcf\xfa\xed\xfe", "\xce\xfa\xed\xfe", "\xca\xfe\xba\xbe" };
+    for (magics) |magic| if (std.mem.startsWith(u8, head, magic)) return true;
+    return false;
+}
+
+/// The start header of the archive behind a self-extractor's program, and
+/// `base` set to its place. The program may hold the signature too, to look
+/// for it: the archive's is the first whose start header has the right CRC.
+fn findStart(a: *Archive, size: u64) OpenError!header.Start {
+    const most = @min(size, a.options.program.raw());
+    var buffer: [16 * 1024]u8 = undefined;
+    var at: u64 = 0;
+    while (most - at >= header.start_len) {
+        const n: usize = @intCast(@min(buffer.len, most - at)); // safe: no more than the buffer
+        const window = buffer[0..n];
+        try a.source.readAt(at, window);
+        var from: usize = 0;
+        while (std.mem.findPos(u8, window, from, header.signature)) |found| : (from = found + 1) {
+            // Whole in the next window, where there is one.
+            if (n - found < header.start_len) break;
+            const start = header.parseStart(window[found..][0..header.start_len]) catch continue;
+            a.base = at + found;
+            return start;
+        }
+        // The last bytes may begin a start header that ends in the next.
+        at += n - (header.start_len - 1);
+    }
+    return a.fail(0, .signature, error.Invalid);
 }
 
 fn fail(a: *const Archive, at: u64, reason: Diagnostic.Reason, e: anytype) @TypeOf(e) {
@@ -202,7 +246,7 @@ fn headerError(a: *const Archive, e: header.Error, at: u64) OpenError {
 /// `end`.
 fn packStarts(a: *Archive, s: *const header.Streams, end: u64) OpenError![]const u64 {
     const starts = try a.arena.allocator().alloc(u64, s.pack_sizes.len);
-    var pos = std.math.add(u64, header.start_len, s.pack_pos) catch return a.fail(0, .header_field, error.Invalid);
+    var pos = std.math.add(u64, a.base + header.start_len, s.pack_pos) catch return a.fail(0, .header_field, error.Invalid);
     for (s.pack_sizes, starts) |n, *st| {
         st.* = pos;
         pos = std.math.add(u64, pos, n) catch return a.fail(0, .header_field, error.Invalid);

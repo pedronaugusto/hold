@@ -139,7 +139,8 @@ hostile-input rules.
   with a password. Coders: copy, LZMA, LZMA2, DEFLATE, Deflate64, bzip2,
   zstd, Delta and the BCJ filters (x86, PowerPC, IA-64, ARM, ARM Thumb,
   SPARC, ARM64, RISC-V) and BCJ2, its four streams read side by side.
-  PPMd and self-extracting archives are refused. Written: solid folders of
+  PPMd is refused. The archive in a self-extracting program is found.
+  Written: solid folders of
   LZMA2, LZMA, zstd, DEFLATE, bzip2 or stored files, the header compressed, into a
   file or memory, since a 7z's start is written last. 7-Zip itself does not
   read zstd there; 7-Zip ZS and libarchive do. Nothing is encrypted or

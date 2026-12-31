@@ -379,3 +379,79 @@ test "7z: a coder whose input is corrupt as the folder opens is a corrupt entry"
     try std.testing.expectError(error.Corrupt, archive.contents(archive.entries()[0], &.{}));
     try std.testing.expectEqual(hold.Diagnostic.Reason.codec, diagnostic.reason);
 }
+
+/// A program of `len` bytes that holds 7z's signature, as one that looks for
+/// it does, and the archive after it.
+fn selfExtractor(gpa: std.mem.Allocator, magic: []const u8, len: usize, archive: []const u8) ![]u8 {
+    const bytes = try gpa.alloc(u8, len + archive.len);
+    @memset(bytes[0..len], 0x90);
+    @memcpy(bytes[0..magic.len], magic);
+    // Alone, and right before the archive.
+    @memcpy(bytes[40..46], "7z\xbc\xaf\x27\x1c");
+    @memcpy(bytes[len - 6 .. len], "7z\xbc\xaf\x27\x1c");
+    @memcpy(bytes[len..], archive);
+    return bytes;
+}
+
+test "7z: the archive behind a self-extractor's program is found wherever it starts" {
+    const gpa = std.testing.allocator;
+    const plain = case("sevenz/7zz-lzma2.7z");
+    var want = try hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = plain }, .{});
+    defer want.deinit();
+    try std.testing.expectEqual(@as(u64, 0), want.base);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Either side of where a window of 16 KiB ends, and past several.
+    for ([_]usize{ 100, 16 * 1024 - 32, 16 * 1024 - 31, 16 * 1024 - 1, 16 * 1024, 200_000 }) |len| {
+        const bytes = try selfExtractor(gpa, "MZ", len, plain);
+        defer gpa.free(bytes);
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.exe", .data = bytes });
+        const file = try tmp.dir.openFile(std.testing.io, "a.exe", .{});
+        defer file.close(std.testing.io);
+        var buffer: [512]u8 = undefined;
+        var fr = file.reader(std.testing.io, &buffer);
+        for ([_]hold.sevenz.Archive.Source{ .{ .memory = bytes }, .{ .file = &fr } }) |source| {
+            var archive = try hold.sevenz.Archive.open(std.testing.io, gpa, source, .{});
+            defer archive.deinit();
+            try std.testing.expectEqual(@as(u64, len), archive.base);
+            try std.testing.expectEqual(want.entries().len, archive.entries().len);
+            var buf: [2][64 * 1024]u8 = undefined;
+            for (want.entries(), archive.entries()) |x, y| {
+                try std.testing.expectEqualStrings(x.entry.name, y.entry.name);
+                try std.testing.expectEqualSlices(u8, try readAll(&want, x, &buf[0]), try readAll(&archive, y, &buf[1]));
+            }
+        }
+    }
+    for ([_][]const u8{ "\x7fELF", "\xcf\xfa\xed\xfe", "\xce\xfa\xed\xfe", "\xca\xfe\xba\xbe" }) |magic| {
+        const bytes = try selfExtractor(gpa, magic, 1000, plain);
+        defer gpa.free(bytes);
+        var archive = try hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = bytes }, .{});
+        defer archive.deinit();
+        try std.testing.expectEqual(want.entries().len, archive.entries().len);
+    }
+}
+
+test "7z: what is no program is not searched, and a program no further than asked" {
+    const gpa = std.testing.allocator;
+    const plain = case("sevenz/7zz-copy.7z");
+    const Case = struct { magic: []const u8, program: hold.Limits.Bytes = .literal("8MiB") };
+    for ([_]Case{
+        .{ .magic = "PK\x03\x04" },
+        .{ .magic = "MZ", .program = .fromRaw(0) },
+        .{ .magic = "MZ", .program = .fromRaw(1000 + 31) },
+    }) |c| {
+        const bytes = try selfExtractor(gpa, c.magic, 1000, plain);
+        defer gpa.free(bytes);
+        var diagnostic: hold.Diagnostic = .{};
+        try std.testing.expectError(error.Invalid, hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = bytes }, .{ .program = c.program, .diagnostic = &diagnostic }));
+        try std.testing.expectEqual(hold.Diagnostic.Reason.signature, diagnostic.reason);
+    }
+    // A program that holds none, and one cut short inside the archive.
+    const bytes = try selfExtractor(gpa, "MZ", 1000, plain);
+    defer gpa.free(bytes);
+    try std.testing.expectError(error.Invalid, hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = bytes[0..1000] }, .{}));
+    try std.testing.expectError(error.Truncated, hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = bytes[0 .. bytes.len - 1] }, .{}));
+    var archive = try hold.sevenz.Archive.open(std.testing.io, gpa, .{ .memory = bytes }, .{ .program = .fromRaw(1000 + 32) });
+    defer archive.deinit();
+    try std.testing.expectEqual(@as(u64, 1000), archive.base);
+}

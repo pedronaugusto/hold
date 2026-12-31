@@ -42,7 +42,8 @@ pub const head_len = tar_header.block_len;
 /// What starts with `head`, its first `head_len` bytes or the whole of
 /// it where it is shorter; null for anything else. A block of zeros is a
 /// tar: one with no entries. A self-extracting archive starts with its
-/// program and is told as nothing; `zip.Archive` opens one.
+/// program and is told as nothing; `zip.Archive` and `sevenz.Archive` open
+/// one.
 pub fn detect(head: []const u8) ?Found {
     const starts = std.mem.startsWith;
     // RFC 1952, 2.3.1: the two ID bytes and CM = 8, DEFLATE.

@@ -16,6 +16,8 @@ follow [Semantic Versioning](https://semver.org/).
   `sevenz.Writer` for a 7z's folders, its level from 1 to 9.
 - `tar.Reader.Options.concatenated` and `Any.Options.concatenated`: tar archives written one after another are read as
   one, each with its own global pax records.
+- `sevenz.Archive` opens a self-extracting archive: one behind a program of Windows, ELF or Mach-O, looked for in as many
+  bytes as `sevenz.Archive.Options.program` says (8 MiB). `sevenz.Archive.base` is the program's length.
 
 ## [0.5.0] - 2026-12-29
 

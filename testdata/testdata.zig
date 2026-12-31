@@ -175,6 +175,7 @@ pub const sevenz = [_]Case{
     .{ .name = "libarchive/7zip_malformed2.7z", .archive = @embedFile("libarchive/7zip_malformed2.7z"), .manifest = @embedFile("libarchive/7zip_malformed2.7z.manifest") },
     .{ .name = "libarchive/7zip_packinfo_digests.7z", .archive = @embedFile("libarchive/7zip_packinfo_digests.7z"), .manifest = @embedFile("libarchive/7zip_packinfo_digests.7z.manifest") },
     .{ .name = "libarchive/7zip_ppmd.7z", .archive = @embedFile("libarchive/7zip_ppmd.7z"), .manifest = @embedFile("libarchive/7zip_ppmd.7z.hold") },
+    .{ .name = "libarchive/7zip_sfx_modified_pe.exe", .archive = @embedFile("libarchive/7zip_sfx_modified_pe.exe"), .manifest = @embedFile("libarchive/7zip_sfx_modified_pe.exe.manifest") },
     .{ .name = "libarchive/7zip_solid_zstd.7z", .archive = @embedFile("libarchive/7zip_solid_zstd.7z"), .manifest = @embedFile("libarchive/7zip_solid_zstd.7z.manifest") },
     .{ .name = "libarchive/7zip_symbolic_name.7z", .archive = @embedFile("libarchive/7zip_symbolic_name.7z"), .manifest = @embedFile("libarchive/7zip_symbolic_name.7z.manifest") },
     .{ .name = "libarchive/7zip_win_attrib.7z", .archive = @embedFile("libarchive/7zip_win_attrib.7z"), .manifest = @embedFile("libarchive/7zip_win_attrib.7z.manifest") },
