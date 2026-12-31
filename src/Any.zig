@@ -92,6 +92,9 @@ pub const Options = struct {
     decoded: ?Limits.Bytes = null,
     /// A 7z archive's password, for its header and folders.
     password: ?*const aegis.SecretBytes = null,
+    /// Tar archives written one after another are read as one
+    /// (`tar.Reader.Options.concatenated`).
+    concatenated: bool = false,
     diagnostic: ?*Diagnostic = null,
 };
 
@@ -157,7 +160,7 @@ pub fn open(a: *Any, io: Io, gpa: Allocator, input: Input, options: Options) Ope
     }
     switch (detect(try peekHead(first)) orelse return a.fail(.signature, error.UnknownFormat)) {
         .archive => |kind| switch (kind) {
-            .tar => a.opened = .{ .tar = .init(gpa, first, &.{}, .{ .limits = options.limits, .diagnostic = options.diagnostic }) },
+            .tar => a.opened = .{ .tar = .init(gpa, first, &.{}, .{ .limits = options.limits, .diagnostic = options.diagnostic, .concatenated = options.concatenated }) },
             .zip => a.opened = if (source) |s|
                 .{ .zip = try .open(gpa, s, .{ .limits = options.limits, .diagnostic = options.diagnostic }) }
             else
@@ -202,7 +205,7 @@ fn openCompressed(a: *Any, gpa: Allocator, input: *Io.Reader, compression: Compr
         .compressed => return a.fail(.unsupported_feature, error.Unsupported),
     };
     switch (kind) {
-        .tar => a.opened = .{ .tar = .init(gpa, inner, &.{}, .{ .limits = limits, .diagnostic = a.options.diagnostic }) },
+        .tar => a.opened = .{ .tar = .init(gpa, inner, &.{}, .{ .limits = limits, .diagnostic = a.options.diagnostic, .concatenated = a.options.concatenated }) },
         .ar => a.opened = .{ .ar = .init(gpa, inner, &.{}, .{ .limits = limits, .diagnostic = a.options.diagnostic }) },
         .cpio => a.opened = .{ .cpio = .init(gpa, inner, &.{}, .{ .limits = limits, .diagnostic = a.options.diagnostic }) },
         .zip, .sevenz => return a.fail(.unsupported_feature, error.Unsupported),

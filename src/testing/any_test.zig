@@ -125,6 +125,23 @@ test "a tar opens by its content from memory, a file and a pipe, plain or compre
     }
 }
 
+test "tars one after another open as one where asked for, compressed or not" {
+    const one = try tarOf("one");
+    defer gpa.free(one);
+    const two = try std.mem.concat(gpa, u8, &.{ one, one });
+    defer gpa.free(two);
+    // Two gzip members decode as one stream.
+    const member = try compressed(.gzip, one);
+    defer gpa.free(member);
+    const members = try std.mem.concat(gpa, u8, &.{ member, member });
+    defer gpa.free(members);
+    const alone = try openRead(.{ .memory = one }, .{});
+    for ([_][]const u8{ two, members }) |bytes| {
+        try std.testing.expectEqual(alone, try openRead(.{ .memory = bytes }, .{}));
+        try std.testing.expectEqual(2 * alone, try openRead(.{ .memory = bytes }, .{ .concatenated = true }));
+    }
+}
+
 test "a zip opens by its content, through its directory or forward" {
     const bytes = try zipOf();
     defer gpa.free(bytes);

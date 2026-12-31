@@ -14,6 +14,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 - bzip2 is written: `zip.Writer`, `zip.Parallel` and `pack` take `.method = .bzip2` for a zip's entries, and
   `sevenz.Writer` for a 7z's folders, its level from 1 to 9.
+- `tar.Reader.Options.concatenated` and `Any.Options.concatenated`: tar archives written one after another are read as
+  one, each with its own global pax records.
 
 ## [0.5.0] - 2026-12-29
 

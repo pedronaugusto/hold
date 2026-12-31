@@ -414,3 +414,82 @@ test "a GNU entry refused after its long name writes nothing of itself" {
     try std.testing.expectEqualStrings(&long, short.link);
     try std.testing.expectEqualStrings(&long, (try tr.next()).?.name);
 }
+
+/// Two archives one after another: the first ends in a global header and a
+/// long name that no entry follows, or in neither.
+fn twoArchives(gpa: std.mem.Allocator, left_over: bool) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    var first: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+    try first.global(.{ .entry = .{ .name = "g" }, .records = &.{.{ .key = "uname", .value = "first" }} });
+    try first.add(.{ .entry = .{ .name = "a" } }, "one");
+    if (left_over) {
+        const at = out.written().len;
+        try first.add(.{ .entry = .{ .name = &rep('x', 150) }, .records = &.{.{ .key = "path", .value = "nobody" }} }, "");
+        // Its extended header alone: a header, and a block of records.
+        out.shrinkRetainingCapacity(at + 2 * 512);
+    }
+    try out.writer.splatByteAll(0, 1024);
+    var second: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+    try second.add(.{ .entry = .{ .name = "b" } }, "two");
+    try second.finish();
+    return out.toOwnedSlice();
+}
+
+test "archives one after another are read as one where asked for, each with its own global records" {
+    const gpa = std.testing.allocator;
+    for ([_]bool{ false, true }) |left_over| {
+        const bytes = try twoArchives(gpa, left_over);
+        defer gpa.free(bytes);
+        for ([_]bool{ false, true }) |concatenated| {
+            var in: std.Io.Reader = .fixed(bytes);
+            var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{ .concatenated = concatenated });
+            defer tr.deinit();
+            const a = (try tr.next()).?;
+            try std.testing.expectEqualStrings("a", a.name);
+            try std.testing.expectEqualStrings("first", a.uname);
+            if (concatenated) {
+                // Its contents left unread.
+                const b = (try tr.next()).?;
+                try std.testing.expectEqualStrings("b", b.name);
+                try std.testing.expectEqualStrings("", b.uname);
+                var buf: [8]u8 = undefined;
+                try std.testing.expectEqualStrings("two", buf[0..try tr.contents().readSliceShort(&buf)]);
+            }
+            for (0..2) |_| try std.testing.expectEqual(@as(?hold.Entry, null), try tr.next());
+        }
+    }
+}
+
+test "bytes after an archive's end that are no header are padding, or refused where archives are concatenated" {
+    const gpa = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+    try tw.add(.{ .entry = .{ .name = "a" } }, "one");
+    try tw.finish();
+    const end = out.written().len;
+    try out.writer.splatByteAll('x', 512);
+    for ([_]bool{ false, true }) |concatenated| {
+        var in: std.Io.Reader = .fixed(out.written());
+        var diagnostic: hold.Diagnostic = .{};
+        var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{ .concatenated = concatenated, .diagnostic = &diagnostic });
+        defer tr.deinit();
+        _ = (try tr.next()).?;
+        if (concatenated) {
+            for (0..2) |_| try std.testing.expectError(error.Invalid, tr.next());
+            try std.testing.expectEqual(@as(u64, end), diagnostic.offset);
+        } else try std.testing.expectEqual(@as(?hold.Entry, null), try tr.next());
+    }
+}
+
+test "the entries of archives one after another are counted together" {
+    const gpa = std.testing.allocator;
+    const bytes = try twoArchives(gpa, false);
+    defer gpa.free(bytes);
+    var in: std.Io.Reader = .fixed(bytes);
+    var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{ .concatenated = true, .limits = .{ .entries = .fromRaw(1) } });
+    defer tr.deinit();
+    _ = (try tr.next()).?;
+    try std.testing.expectError(error.LimitExceeded, tr.next());
+}

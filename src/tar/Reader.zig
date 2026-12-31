@@ -24,6 +24,13 @@ const Bounded = @import("../Bounded.zig");
 pub const Options = struct {
     limits: Limits = .{},
     diagnostic: ?*Diagnostic = null,
+    /// Archives written one after another (`cat a.tar b.tar`) are read
+    /// as one: a block of zeros is passed over, and the input's end is the
+    /// end. Each archive's
+    /// global pax records end with it. Without this the first archive's end
+    /// is the end; with it, bytes after the zeros that are no header are
+    /// `error.Invalid`.
+    concatenated: bool = false,
 };
 
 pub const Segment = header.Segment;
@@ -102,7 +109,7 @@ pub fn init(gpa: Allocator, input: *Io.Reader, buffer: []u8, options: Options) R
 
 pub fn deinit(r: *Reader) void {
     r.releaseExtensions();
-    for (r.global.values()) |held| r.gpa.free(held);
+    r.releaseGlobal();
     r.global.deinit(r.gpa);
     r.sparse.deinit(r.gpa);
     r.* = undefined;
@@ -134,6 +141,14 @@ fn readNext(r: *Reader) NextError!?Entry {
             return null;
         }
         if (header.isZero(&r.block)) {
+            if (r.options.concatenated) {
+                // What the archive said of entries still to come ends here.
+                r.releaseExtensions();
+                r.releaseGlobal();
+                r.pax_seen = false;
+                saw_extension = false;
+                continue;
+            }
             // The trailer is two zero blocks, but the first ends the
             // archive: what follows it is padding, often a tape's old
             // bytes, and libarchive reads no further either. An extended
@@ -355,6 +370,13 @@ fn releaseExtensions(r: *Reader) void {
         r.gpa.free(data.*);
         data.* = &.{};
     }
+}
+
+/// The global records, freed.
+fn releaseGlobal(r: *Reader) void {
+    for (r.global.values()) |held| r.gpa.free(held);
+    r.global.clearRetainingCapacity();
+    r.global_len = 0;
 }
 
 /// A GNU long name or link without the NULs that pad it.
