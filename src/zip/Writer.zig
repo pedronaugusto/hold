@@ -16,6 +16,8 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const warp = @import("warp");
 const format = @import("format.zig");
+const Archive = @import("Archive.zig");
+const Record = @import("Record.zig");
 const aes = @import("aes.zig");
 const codec = @import("../codec.zig");
 const Entry = @import("../Entry.zig");
@@ -192,6 +194,32 @@ pub const EndError = error{
     WriteFailed,
 };
 
+/// What an entry's header is refused with before a byte of it is written, and
+/// a failed output.
+const StartError = error{ EntryOpen, TooLarge, WriteFailed, OutOfMemory };
+
+pub const CopyOptions = struct {
+    /// The entry's name in this archive; null keeps the old one's bytes.
+    name: ?[]const u8 = null,
+};
+
+pub const CopyError = error{
+    /// The previous entry is still open.
+    EntryOpen,
+    /// The new name is past 65,535 bytes, or the extra fields are with the
+    /// most the writer adds of its own.
+    TooLarge,
+    /// The entry's local header disagrees with its record, or its extra
+    /// fields are malformed.
+    Invalid,
+    /// Its extra fields are past the archive's `Limits.header`.
+    LimitExceeded,
+    Truncated,
+    ReadFailed,
+    WriteFailed,
+    OutOfMemory,
+};
+
 pub fn init(gpa: Allocator, output: *Io.Writer, options: Options) Writer {
     return .{
         .gpa = gpa,
@@ -226,7 +254,7 @@ pub fn begin(w: *Writer, h: Header) BeginError!*Io.Writer {
         return e;
     };
     errdefer w.releaseEncoder();
-    try w.start(h, null, null);
+    try w.start(h, null, null, null);
     if (w.sealer) |sealer| try sealer.start();
     try w.encoder.?.start();
     w.front.buffer = &w.front_buffer;
@@ -239,10 +267,88 @@ pub fn begin(w: *Writer, h: Header) BeginError!*Io.Writer {
 /// and they follow through the writer returned, then `end`.
 pub fn beginRaw(w: *Writer, h: Header, declared: Raw) BeginError!*Io.Writer {
     aegis.assert.invariant(h.encryption == null, "zip.Writer.beginRaw: the bytes are written as they are");
-    try w.start(h, declared, null);
+    try w.start(h, declared, null, null);
     w.counter.buffer = &w.counter_buffer;
     w.counter.end = 0;
     return &w.counter;
+}
+
+/// Copies `record`, as `archive`'s `iterate` or `find` gives it, as it is: its bytes neither decoded
+/// nor encoded, so a method hold has no codec for and an encrypted entry copy
+/// too, the password not needed. The versions, flags, times, attributes,
+/// comment and extra fields are the old entry's, its local header's own among
+/// them; ZIP64's field is made anew for this archive. The contents are not
+/// read, so a corrupt entry stays one. An error that is not about the old
+/// entry's header or the new name's length may leave the entry half written,
+/// and then this archive is lost.
+pub fn copy(w: *Writer, archive: *Archive, record: Record, options: CopyOptions) CopyError!void {
+    if (w.current != null) return error.EntryOpen;
+    const renamed = options.name != null;
+    var local: std.ArrayList(u8) = .empty;
+    defer local.deinit(archive.gpa);
+    _ = try archive.local(record, &local);
+    local.shrinkRetainingCapacity(keptExtra(local.items, renamed));
+    const central_extra = try w.gpa.dupe(u8, record.extra);
+    defer w.gpa.free(central_extra);
+    // After the local header is read: the archive's file has one position.
+    var raw: Archive.Raw = undefined;
+    try archive.raw(&raw, record, &.{});
+
+    const name = options.name orelse record.raw_name;
+    var flags = record.flags;
+    if (renamed) {
+        flags &= ~format.Flags.utf8;
+        if (!text.isAscii(name) and text.validUtf8(name)) flags |= format.Flags.utf8;
+    }
+    const zip64 = record.entry.size >= 0xffffffff or record.compressed >= 0xffffffff or w.offset >= 0xffffffff;
+    try w.start(.{
+        .entry = .{ .name = name, .kind = record.entry.kind },
+        // What the header says: an encrypted entry's own is in its field.
+        .method = if (record.aes != null) .aes else record.method,
+        // ZipCrypto's check of the password is by another byte with one.
+        .descriptor = record.flags & format.Flags.descriptor != 0,
+        .made_by = record.made_by,
+        .needed = if (zip64) @max(record.needed, 45) else record.needed,
+        .internal = record.internal,
+        .external = record.external,
+        .dos = .{ .date = record.dos_date, .time = record.dos_time },
+        .extended_time = false,
+        .extra = local.items,
+        .central_extra = central_extra[0..keptExtra(central_extra, renamed)],
+        .comment = record.comment,
+    }, .{ .crc = record.crc, .size = record.entry.size, .compressed = record.compressed }, null, flags);
+    w.counter.buffer = &w.counter_buffer;
+    w.counter.end = 0;
+    _ = raw.reader().streamRemaining(&w.counter) catch |e| return switch (e) {
+        error.ReadFailed => raw.err() orelse error.ReadFailed,
+        error.WriteFailed => error.WriteFailed,
+    };
+    return w.end() catch |e| switch (e) {
+        error.TooShort, error.TooLong => aegis.assert.never("the reader gives as many bytes as the record says"),
+        error.TooLarge => aegis.assert.never("only an entry that may take no ZIP64 field is too large"),
+        error.WriteFailed => error.WriteFailed,
+    };
+}
+
+/// Takes out of an extra block, in place, the fields a copy does not keep:
+/// ZIP64's, which `start` and `central` write where this archive needs it,
+/// and for a new name the old one's Unicode path. The length left. The
+/// archive's reader checked every field.
+fn keptExtra(extra: []u8, renamed: bool) usize {
+    var it: format.ExtraIterator = .{ .bytes = extra };
+    var kept: usize = 0;
+    var from: usize = 0;
+    while (it.next() catch aegis.assert.never("the reader checked every extra field")) |field| {
+        const field_len = 4 + field.data.len;
+        if (field.id != format.Extra.zip64 and !(renamed and field.id == format.Extra.unicode_path)) {
+            std.mem.copyForwards(u8, extra[kept..][0..field_len], extra[from..][0..field_len]);
+            kept += field_len;
+        }
+        from += field_len;
+    }
+    // Fewer than four bytes that some writers pad the block with.
+    std.mem.copyForwards(u8, extra[kept..][0 .. extra.len - from], extra[from..]);
+    return kept + extra.len - from;
 }
 
 /// An entry whose contents are in memory: no data descriptor, and stored
@@ -295,7 +401,7 @@ pub fn place(w: *Writer, header: Header, size: u64, done: Compressed) (BeginErro
     const sealed = try w.makeSealer(h);
     defer w.releaseSealer();
     const extra: u64 = if (sealed) aes.overhead(@backingInt(h.encryption.?.strength)) else 0;
-    try w.start(h, null, .{ .crc = done.crc, .size = size, .compressed = data.len + extra });
+    try w.start(h, null, .{ .crc = done.crc, .size = size, .compressed = data.len + extra }, null);
     if (w.sealer) |sealer| {
         w.counter.buffer = &w.counter_buffer;
         w.counter.end = 0;
@@ -479,8 +585,9 @@ fn methodOf(h: Header, raw_info: ?Raw) Method {
 }
 
 /// The local header, with the values known now: `known` when the caller
-/// gives the CRC and sizes (in memory, or raw).
-fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw) BeginError!void {
+/// gives the CRC and sizes (in memory, or raw), and `flags_in` an old entry's
+/// flags, which are then the entry's.
+fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw, flags_in: ?u16) StartError!void {
     if (w.current != null) return error.EntryOpen;
     aegis.assert.invariant(!w.finished, "no entry begins after finish");
     const e = h.entry;
@@ -505,6 +612,7 @@ fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw) BeginError!void 
     const utf8 = h.utf8 orelse (!text.isAscii(e.name) and text.validUtf8(e.name));
     if (utf8) flags |= format.Flags.utf8;
     if (sealed != null) flags |= format.Flags.encrypted;
+    if (flags_in) |old| flags = old;
     const dos = h.dos orelse blk: {
         const d = format.toDos(e.mtime orelse Entry.seconds(0));
         break :blk Dos{ .date = d.date, .time = d.time };

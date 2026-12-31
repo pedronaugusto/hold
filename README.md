@@ -129,22 +129,23 @@ hostile-input rules.
   nothing and authenticates nothing. PKWARE's strong encryption and AES-192
   are refused by name.
   Methods: stored, DEFLATE, zstd, LZMA, xz and bzip2 both ways; Deflate64
-  read. PPMd is refused by name. `hold.zip.Parallel` compresses entries side
-  by side within a bound on memory, and the archive is the same however many
-  tasks do it. A name without the UTF-8 flag is UTF-8 when it is
-  well formed, code page 437 decoded when an MS-DOS host wrote it, and its
-  bytes otherwise.
+  read. PPMd is refused by name. An entry's compressed bytes are read as
+  they are, and `hold.zip.Writer.copy` puts one into another archive
+  undecoded, whatever its method or encryption. `hold.zip.Parallel`
+  compresses entries side by side within a bound on memory, and the archive
+  is the same however many tasks do it. A name without the UTF-8 flag is
+  UTF-8 when it is well formed, code page 437 decoded when an MS-DOS host
+  wrote it, and its bytes otherwise.
 - **7z**: read: encoded headers, solid folders of chained coders, empty
   streams and files, anti items, times and attributes, CRCs; 7z AES read
   with a password. Coders: copy, LZMA, LZMA2, DEFLATE, Deflate64, bzip2,
   zstd, Delta and the BCJ filters (x86, PowerPC, IA-64, ARM, ARM Thumb,
   SPARC, ARM64, RISC-V) and BCJ2, its four streams read side by side.
-  PPMd is refused. The archive in a self-extracting program is found.
-  Written: solid folders of
-  LZMA2, LZMA, zstd, DEFLATE, bzip2 or stored files, the header compressed, into a
-  file or memory, since a 7z's start is written last. 7-Zip itself does not
-  read zstd there; 7-Zip ZS and libarchive do. Nothing is encrypted or
-  filtered there.
+  PPMd is refused. The archive in a self-extracting program is found. Written:
+  solid folders of LZMA2, LZMA, zstd, DEFLATE, bzip2 or stored files, the
+  header compressed, into a file or memory, since a 7z's start is written
+  last. 7-Zip itself does not read zstd there; 7-Zip ZS and libarchive do.
+  Nothing is encrypted or filtered there.
 - **ar**: reads static libraries and Debian packages, with GNU's and BSD's
   long names, and writes either. The index of symbols is passed over and not
   written (`ranlib` makes one), and a thin archive is refused.

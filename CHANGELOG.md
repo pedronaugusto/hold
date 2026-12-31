@@ -12,6 +12,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `zip.Archive.raw` reads an entry's bytes as the archive holds them, and `zip.Writer.copy` puts an entry of one archive
+  into another without decoding it, under its own name or a new one.
 - bzip2 is written: `zip.Writer`, `zip.Parallel` and `pack` take `.method = .bzip2` for a zip's entries, and
   `sevenz.Writer` for a 7z's folders, its level from 1 to 9.
 - `tar.Reader.Options.concatenated` and `Any.Options.concatenated`: tar archives written one after another are read as

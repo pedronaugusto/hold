@@ -56,7 +56,7 @@ or goes.
 
 The other direction is checked outside this repository: `bay interop-write`
 (`tools/write.zig`) writes the same entries as ustar, pax and GNU tars, zips
-(DEFLATE, stored, zstd, LZMA, xz, streamed with descriptors, forced ZIP64,
+(DEFLATE, stored, zstd, LZMA, xz, bzip2, streamed with descriptors, forced ZIP64,
 compressed side by side, appended to), a 7z by each method, cpios (newc and
 odc) and ars (BSD's and GNU's long names), a sparse tar and a directory packed
 into each format; libarchive must read the manifest hold wrote, and GNU tar,

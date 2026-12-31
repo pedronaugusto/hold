@@ -676,3 +676,144 @@ test "a zip read forward that ends inside a short entry is truncated, by every m
         } else |e| try std.testing.expectEqual(error.Truncated, e);
     }
 }
+
+test "an entry's bytes are read as the archive holds them, from memory and from a file" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const plain = "contents, contents, contents";
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    for ([_]hold.zip.Method{ .stored, .deflate, .zstd, .lzma, .xz, .bzip2 }) |method| try zw.add(.{ .entry = .{ .name = "a" }, .method = method }, plain);
+    try zw.add(.{ .entry = .{ .name = "none" } }, "");
+    try zw.finish("");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zip", .data = out.written() });
+    const file = try tmp.dir.openFile(io, "a.zip", .{});
+    defer file.close(io);
+    var file_buffer: [64]u8 = undefined;
+    var fr = file.reader(io, &file_buffer);
+    for ([_]hold.zip.Archive.Source{ .{ .memory = out.written() }, .{ .file = &fr } }) |source| {
+        var archive = try hold.zip.Archive.open(gpa, source, .{});
+        defer archive.deinit();
+        var it = archive.iterate();
+        while (it.next()) |record| {
+            var raw: hold.zip.Archive.Raw = undefined;
+            var buffer: [16]u8 = undefined;
+            try archive.raw(&raw, record, &buffer);
+            const got = try raw.reader().allocRemaining(gpa, .unlimited);
+            defer gpa.free(got);
+            try std.testing.expectEqualSlices(u8, storedBytes(out.written(), record), got);
+            try std.testing.expectEqual(null, raw.err());
+        }
+    }
+}
+
+test "a copied entry keeps its header's fields, and one renamed no field of the old name" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var password: aegis.SecretBytes = try .init(gpa, 4);
+    defer password.deinit(gpa);
+    try password.replace("hold");
+    // The Unicode path of an entry named "caf_", a field of no reader's, and
+    // two bytes of padding.
+    var path: [4 + 5 + 5]u8 = undefined;
+    std.mem.writeInt(u16, path[0..2], 0x7075, .little);
+    std.mem.writeInt(u16, path[2..4], 10, .little);
+    path[4] = 1;
+    std.mem.writeInt(u32, path[5..9], @import("warp").crc32(0, "caf_"), .little);
+    path[9..14].* = "caf\u{e9}".*;
+    const other = "\x34\x12\x03\x00abc";
+    const joined = path ++ other.* ++ [_]u8{ 0, 0 };
+    const extra: []const u8 = &joined;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    const w = try zw.begin(.{
+        .entry = .{ .name = "caf_", .mode = 0o600 },
+        .made_by = 0x0a3f,
+        .internal = 1,
+        .dos = .{ .date = 0x5021, .time = 0x1234 },
+        .extra = extra,
+        .central_extra = other,
+        .comment = "a comment",
+        .encryption = .{ .password = &password, .io = io },
+    });
+    try w.writeAll("sealed contents, sealed contents");
+    try zw.end();
+    try zw.add(.{ .entry = .{ .name = "caf_" }, .extra = extra, .zip64 = .always }, "plain");
+    try zw.finish("");
+    var archive = try hold.zip.Archive.open(gpa, .{ .memory = out.written() }, .{});
+    defer archive.deinit();
+
+    var copied: std.Io.Writer.Allocating = .init(gpa);
+    defer copied.deinit();
+    var cw: hold.zip.Writer = .init(gpa, &copied.writer, .{});
+    defer cw.deinit();
+    var it = archive.iterate();
+    const sealed = it.next().?;
+    const plain = it.next().?;
+    try cw.copy(&archive, sealed, .{});
+    try cw.copy(&archive, plain, .{});
+    try cw.copy(&archive, plain, .{ .name = "\u{e9}t\u{e9}" });
+    try cw.finish("");
+    var again = try hold.zip.Archive.open(gpa, .{ .memory = copied.written() }, .{});
+    defer again.deinit();
+    var records = again.iterate();
+
+    const first = records.next().?;
+    inline for (.{ "method", "flags", "crc", "compressed", "made_by", "needed", "internal", "external", "dos_date", "dos_time", "encryption" }) |field|
+        try std.testing.expectEqual(@field(sealed, field), @field(first, field));
+    inline for (.{ "raw_name", "extra", "comment" }) |field| try std.testing.expectEqualStrings(@field(sealed, field), @field(first, field));
+    var c: hold.zip.Archive.Contents = undefined;
+    try again.contents(&c, first, &.{}, .{ .password = &password });
+    defer c.deinit();
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("sealed contents, sealed contents", buf[0..try c.reader().readSliceShort(&buf)]);
+
+    // ZIP64's field is of an archive and an entry that need it.
+    const second = records.next().?;
+    try std.testing.expectEqualStrings("caf\u{e9}", second.entry.name);
+    try std.testing.expectEqualStrings(extra, second.extra);
+    var local_extra: std.ArrayList(u8) = .empty;
+    defer local_extra.deinit(gpa);
+    try std.testing.expectEqualStrings(extra, (try again.local(second, &local_extra)).extra);
+
+    const third = records.next().?;
+    try std.testing.expectEqualStrings("\u{e9}t\u{e9}", third.entry.name);
+    try std.testing.expectEqualStrings(other ++ "\x00\x00", third.extra);
+    try std.testing.expect(third.flags & (1 << 11) != 0);
+    try std.testing.expectEqual(null, records.next());
+}
+
+test "an entry whose local header disagrees is not copied, and the next one is" {
+    const gpa = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    try zw.add(.{ .entry = .{ .name = "a" }, .method = .stored }, "one");
+    try zw.add(.{ .entry = .{ .name = "b" }, .method = .stored }, "two");
+    try zw.finish("");
+    // The first local header's method.
+    out.written()[8] = 8;
+    var archive = try hold.zip.Archive.open(gpa, .{ .memory = out.written() }, .{});
+    defer archive.deinit();
+    var copied: std.Io.Writer.Allocating = .init(gpa);
+    defer copied.deinit();
+    var cw: hold.zip.Writer = .init(gpa, &copied.writer, .{});
+    defer cw.deinit();
+    try std.testing.expectError(error.Invalid, cw.copy(&archive, archive.find("a").?, .{}));
+    try std.testing.expectEqual(@as(usize, 0), copied.written().len);
+    try cw.copy(&archive, archive.find("b").?, .{});
+    const w = try cw.begin(.{ .entry = .{ .name = "c" } });
+    try std.testing.expectError(error.EntryOpen, cw.copy(&archive, archive.find("b").?, .{}));
+    try w.writeAll("three");
+    try cw.end();
+    try cw.finish("");
+    try readEntry(gpa, copied.written(), "b");
+    try readEntry(gpa, copied.written(), "c");
+}

@@ -86,7 +86,7 @@ fn plain(e: hold.Entry) bool {
     return e.kind != .hardlink and e.mtime.?.nanoseconds >= 0;
 }
 
-/// The same entries as zip: DEFLATE in memory, stored, zstd, LZMA, xz,
+/// The same entries as zip: DEFLATE in memory, stored, zstd, LZMA, xz, bzip2,
 /// streamed with data descriptors, and with ZIP64's fields forced.
 fn writeZips(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, out: *std.Io.Writer, files: []const File) !void {
     const Variant = struct { name: []const u8, method: hold.zip.Method, streamed: bool = false, zip64: hold.zip.Writer.Zip64 = .auto };
@@ -96,6 +96,8 @@ fn writeZips(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, out: *std.Io.W
         .{ .name = "zstd.zip", .method = .zstd },
         .{ .name = "lzma.zip", .method = .lzma },
         .{ .name = "xz.zip", .method = .xz },
+        .{ .name = "bzip2.zip", .method = .bzip2 },
+        .{ .name = "bzip2-streamed.zip", .method = .bzip2, .streamed = true },
         .{ .name = "lzma-streamed.zip", .method = .lzma, .streamed = true },
         .{ .name = "streamed.zip", .method = .deflate, .streamed = true },
         .{ .name = "zip64.zip", .method = .deflate, .streamed = true, .zip64 = .always },
@@ -214,7 +216,8 @@ fn writeParallel(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, out: *std.
     try w.flush();
 }
 
-/// A 7z by each method: lzma2.7z, lzma.7z, zstd.7z, deflate.7z, copy.7z.
+/// A 7z by each method: lzma2.7z, lzma.7z, zstd.7z, deflate.7z,
+/// bzip2.7z, copy.7z.
 fn writeSevenz(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, out: *std.Io.Writer, files: []const File) !void {
     for (std.enums.values(hold.sevenz.Writer.Method)) |method| {
         var name_buffer: [16]u8 = undefined;

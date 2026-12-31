@@ -160,6 +160,48 @@ fn zipManifest(gpa: std.mem.Allocator, archive_bytes: []const u8, out: *std.Io.W
     }
 }
 
+/// `bytes` with every entry copied into a new archive; null where hold does
+/// not open it, or refuses one entry's local header.
+fn copyZip(gpa: std.mem.Allocator, bytes: []const u8) !?[]u8 {
+    var archive = hold.zip.Archive.open(gpa, .{ .memory = bytes }, .{}) catch return null;
+    defer archive.deinit();
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    var it = archive.iterate();
+    while (it.next()) |record| zw.copy(&archive, record, .{}) catch |err| switch (err) {
+        error.Invalid => return null,
+        else => |e| return e,
+    };
+    try zw.finish(archive.comment);
+    return try out.toOwnedSlice();
+}
+
+test "zip: the rivals' archives, copied entry by entry, read as they did" {
+    const gpa = std.testing.allocator;
+    var passed: usize = 0;
+    for (testdata.zip) |case| {
+        const copied = try copyZip(gpa, case.archive) orelse {
+            passed += 1;
+            continue;
+        };
+        defer gpa.free(copied);
+        var want: std.Io.Writer.Allocating = .init(gpa);
+        defer want.deinit();
+        var got: std.Io.Writer.Allocating = .init(gpa);
+        defer got.deinit();
+        try zipManifest(gpa, case.archive, &want.writer);
+        try zipManifest(gpa, copied, &got.writer);
+        std.testing.expectEqualStrings(want.written(), got.written()) catch |err| {
+            std.debug.print("== {s}\n", .{case.name});
+            return err;
+        };
+    }
+    // Most are copied whole.
+    try std.testing.expect(passed < testdata.zip.len / 4);
+}
+
 /// A zip entry's line as libarchive writes it: an entry with no mode gets
 /// libarchive's 0664 or 0775, and a directory's name ends in `/`.
 fn zipLine(out: *std.Io.Writer, e: hold.Entry, fnv: Fnv, link: []const u8) !void {

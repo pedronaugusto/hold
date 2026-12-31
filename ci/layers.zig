@@ -45,8 +45,8 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "zip", .patterns = &.{
         "src/zip/Archive.zig",
         "src/zip/Stream.zig",
-        "src/zip/Writer.zig",
     } },
+    .{ .name = "zip writing", .patterns = &.{"src/zip/Writer.zig"} },
     .{ .name = "zip on disk and side by side", .patterns = &.{
         "src/zip/Append.zig",
         "src/zip/Parallel.zig",

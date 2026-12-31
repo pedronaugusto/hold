@@ -310,6 +310,43 @@ pub fn contents(a: *Archive, c: *Contents, record: Record, buffer: []u8, options
     if (c.decrypt) |*d| c.checked.beneath = &d.interface;
 }
 
+pub const RawError = error{
+    /// The local header disagrees with the record, or the data reaches
+    /// past where the next entry starts.
+    Invalid,
+    Truncated,
+    ReadFailed,
+};
+
+/// An entry's bytes as the archive holds them: initialized in place by
+/// `Archive.raw`, read through `reader()`, with nothing to release.
+pub const Raw = struct {
+    stored: Bounded,
+    file_view: Io.Reader,
+
+    /// Exactly the record's `compressed` bytes. An `error.ReadFailed` is the
+    /// archive's input or, when `err()` names one, the archive itself.
+    pub fn reader(r: *Raw) *Io.Reader {
+        return &r.stored.interface;
+    }
+
+    /// What was wrong with the entry's bytes, behind their reader's
+    /// `ReadFailed`.
+    pub fn err(r: *const Raw) ?Bounded.Error {
+        return r.stored.failure;
+    }
+};
+
+/// Opens `record`'s bytes into `r` as they are: compressed by its method and,
+/// for an encrypted entry, encrypted, whatever hold can decode. They are not
+/// checked against the record's CRC-32, which is of the contents. `buffer`
+/// holds the reads, as in `contents`. `zip.Writer.copy` writes them into
+/// another archive.
+pub fn raw(a: *Archive, r: *Raw, record: Record, buffer: []u8) RawError!void {
+    const data = try a.localData(record);
+    r.stored = .init(try a.source.readerAt(data, &r.file_view), record.compressed, buffer);
+}
+
 pub const LocalError = error{
     /// The local header disagrees with the record, or its extra fields
     /// are malformed.
@@ -372,7 +409,7 @@ pub fn local(a: *Archive, record: Record, extra: *std.ArrayList(u8)) LocalError!
 /// Where `record`'s stored bytes start, after its local header is checked
 /// against it: the same method, and data that ends before the next
 /// entry's header.
-fn localData(a: *Archive, record: Record) ContentsError!u64 {
+fn localData(a: *Archive, record: Record) RawError!u64 {
     var fixed: [format.local_len]u8 = undefined;
     a.readAt(record.offset, &fixed) catch |e| return switch (e) {
         error.Truncated => error.Truncated,
