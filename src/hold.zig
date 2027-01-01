@@ -37,3 +37,25 @@ pub const packChosen = Pack.packChosen;
 pub const Pack = @import("pack.zig");
 /// Extraction's options, sources, errors and summary.
 pub const Extract = @import("extract.zig");
+
+const std = @import("std");
+
+/// What glint replaces in a program that imports hold: std's tar and zip, which cover part of each
+/// format, by hold's readers, writer and extraction.
+pub const lint_rules = .{
+    .version = 2,
+    .rules = .{
+        .{ .id = .HD001, .name = "std archives", .kind = .ban, .reads = .replaces, .default = true, .purpose = "std's tar and zip cover part of each format and check less of what they read: hold reads every kind of entry under limits, and its extraction never writes through a link" },
+    },
+    .replaces = .{
+        .{ .rule = .HD001, .decl = std.tar.Iterator, .with = tar.Reader, .why = "hold's reader gives every kind of entry, hard links, devices and sparse files among them, and applies global pax records; std's gives files, directories and symbolic links alone and passes over those records" },
+        .{ .rule = .HD001, .decl = std.tar.Writer, .with = tar.Writer, .why = "hold's writer also writes hard links, devices and owners, and in pax and GNU archives any size; std's writes files, directories and symbolic links alone, and fails on a size past its octal field" },
+        .{ .rule = .HD001, .decl = std.tar.extract, .with = .{ extract, extractChosen }, .why = "hold's extraction makes only links that stay inside the directory unless asked, and never writes through one; std's makes any link the archive holds and writes later entries through it" },
+        .{ .rule = .HD001, .decl = std.zip.Iterator, .with = zip.Archive, .why = "hold's archive refuses entries that overlap and checks contents against their CRC-32; std's iterator does neither, and decodes stored and DEFLATE entries alone" },
+        .{ .rule = .HD001, .decl = std.zip.extract, .with = .{ extract, extractChosen }, .why = "hold's extraction checks contents against their CRC-32 and keeps links, permissions and times; std's checks no CRC-32, writes a link as a file and keeps neither permissions nor times" },
+    },
+};
+
+test "lint_rules names declarations that are there" {
+    _ = lint_rules;
+}

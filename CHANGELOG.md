@@ -6,6 +6,12 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `lint_rules` for glint: `HD001`, a ban on by default, reports `std.tar.Iterator`, `std.tar.Writer`, `std.tar.extract`,
+  `std.zip.Iterator` and `std.zip.extract` in a program that imports hold, and names `tar.Reader`, `tar.Writer`,
+  `zip.Archive`, `extract` and `extractChosen` in their place.
+
 ## [0.6.0] - 2027-01-01
 
 ### Breaking
