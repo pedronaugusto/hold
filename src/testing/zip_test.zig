@@ -735,6 +735,8 @@ test "a copied entry keeps its header's fields, and one renamed no field of the 
     const w = try zw.begin(.{
         .entry = .{ .name = "caf_", .mode = 0o600 },
         .made_by = 0x0a3f,
+        // Later than any method here asks for.
+        .needed = 63,
         .internal = 1,
         .dos = .{ .date = 0x5021, .time = 0x1234 },
         .extra = extra,
@@ -787,6 +789,42 @@ test "a copied entry keeps its header's fields, and one renamed no field of the 
     try std.testing.expectEqualStrings(other ++ "\x00\x00", third.extra);
     try std.testing.expect(third.flags & (1 << 11) != 0);
     try std.testing.expectEqual(null, records.next());
+}
+
+test "an entry with its sizes after it is copied so, and one renamed in ASCII is no longer said to be UTF-8" {
+    const gpa = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+    defer zw.deinit();
+    const w = try zw.begin(.{ .entry = .{ .name = "\u{e9}t\u{e9}" } });
+    try w.writeAll("contents, contents");
+    try zw.end();
+    try zw.finish("");
+    var archive = try hold.zip.Archive.open(gpa, .{ .memory = out.written() }, .{});
+    defer archive.deinit();
+    const old = archive.find("\u{e9}t\u{e9}").?;
+    var copied: std.Io.Writer.Allocating = .init(gpa);
+    defer copied.deinit();
+    var cw: hold.zip.Writer = .init(gpa, &copied.writer, .{});
+    defer cw.deinit();
+    try cw.copy(&archive, old, .{});
+    try cw.copy(&archive, old, .{ .name = "summer" });
+    try cw.finish("");
+    var again = try hold.zip.Archive.open(gpa, .{ .memory = copied.written() }, .{});
+    defer again.deinit();
+    try std.testing.expectEqual(old.flags, again.find("\u{e9}t\u{e9}").?.flags);
+    try std.testing.expectEqual(old.flags & ~@as(u16, 1 << 11), again.find("summer").?.flags);
+    // Forward, each entry ends where its descriptor does.
+    var in: std.Io.Reader = .fixed(copied.written());
+    var st: hold.zip.Stream = .init(gpa, &in, &.{}, .{});
+    defer st.deinit();
+    for ([_][]const u8{ "\u{e9}t\u{e9}", "summer" }) |name| {
+        try std.testing.expectEqualStrings(name, (try st.next()).?.entry.name);
+        var buf: [32]u8 = undefined;
+        try std.testing.expectEqualStrings("contents, contents", buf[0..try st.contents().readSliceShort(&buf)]);
+    }
+    try std.testing.expectEqual(null, try st.next());
 }
 
 test "an entry whose local header disagrees is not copied, and the next one is" {

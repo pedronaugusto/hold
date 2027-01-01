@@ -461,6 +461,46 @@ test "archives one after another are read as one where asked for, each with its 
     }
 }
 
+test "an archive read as one of several may end in a header no entry follows" {
+    const gpa = std.testing.allocator;
+    const bytes = try twoArchives(gpa, true);
+    defer gpa.free(bytes);
+    // Up to the header before the second's contents.
+    const second = std.mem.find(u8, bytes, "two").? - 512;
+    var in: std.Io.Reader = .fixed(bytes[0..second]);
+    var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{ .concatenated = true });
+    defer tr.deinit();
+    try std.testing.expectEqualStrings("a", (try tr.next()).?.name);
+    try std.testing.expectEqual(@as(?hold.Entry, null), try tr.next());
+}
+
+test "a hard link's size is no contents in an archive without pax records, whatever came before it" {
+    const gpa = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var first: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+    try first.global(.{ .entry = .{ .name = "g" }, .records = &.{.{ .key = "uname", .value = "first" }} });
+    try first.finish();
+    const at = out.written().len;
+    var second: hold.tar.Writer = .init(&out.writer, &.{}, .{ .format = .ustar });
+    try second.add(.{ .entry = .{ .name = "h", .kind = .hardlink, .link = "b" } }, "");
+    try second.add(.{ .entry = .{ .name = "c" } }, "two");
+    try second.finish();
+    // The size some writers give a link, and the header's sum again.
+    const head = out.written()[at..][0..512];
+    head[124..136].* = "00000000003\x00".*;
+    @memset(head[148..156], ' ');
+    var sum: u32 = 0;
+    for (head) |byte| sum += byte;
+    _ = try std.mem.print(head[148..156], "{o:0>6}\x00", .{sum});
+    var in: std.Io.Reader = .fixed(out.written());
+    var tr: hold.tar.Reader = .init(gpa, &in, &.{}, .{ .concatenated = true });
+    defer tr.deinit();
+    try std.testing.expectEqual(hold.Entry.Kind.hardlink, (try tr.next()).?.kind);
+    try std.testing.expectEqualStrings("c", (try tr.next()).?.name);
+    try std.testing.expectEqual(@as(?hold.Entry, null), try tr.next());
+}
+
 test "bytes after an archive's end that are no header are padding, or refused where archives are concatenated" {
     const gpa = std.testing.allocator;
     var out: std.Io.Writer.Allocating = .init(gpa);

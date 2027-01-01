@@ -554,6 +554,23 @@ test "a method warp lacks is refused by name" {
     try std.testing.expectError(error.UnsupportedMethod, e.init(std.testing.allocator, .{ .method = .ppmd }, &out, .{}));
 }
 
+test "bzip2's level is 9 unless asked, the nearest it has where asked for another, and its memory is known before" {
+    const gpa = std.testing.allocator;
+    for ([_]?i32{ null, -3, 1, 9, 30 }, "91199") |level, digit| {
+        var counted: std.testing.FailingAllocator = .init(gpa, .{});
+        var out: Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        const coder: Coder = .{ .method = .bzip2 };
+        var e: Encoder = undefined;
+        try e.init(counted.allocator(), coder, &out.writer, .{ .level = level });
+        defer e.deinit();
+        try e.writer().writeAll("contents");
+        try e.finish();
+        try std.testing.expectEqualStrings(&.{ 'B', 'Z', 'h', digit }, out.written()[0..4]);
+        try std.testing.expect(counted.allocated_bytes <= Encoder.memory(coder, .{ .level = level }));
+    }
+}
+
 test "a dictionary is no greater than the contents, and one LZMA2 can name" {
     for ([_][2]u32{ .{ 0, 4096 }, .{ 4096, 4096 }, .{ 4097, 6144 }, .{ 6145, 8192 }, .{ 100_000, 128 << 10 }, .{ 130 << 10, 192 << 10 }, .{ 1 << 31, 8 << 20 } }) |c| {
         try std.testing.expectEqual(c[1], lzmaOptions(null, c[0]).dictionary);

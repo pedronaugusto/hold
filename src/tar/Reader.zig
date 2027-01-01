@@ -26,10 +26,9 @@ pub const Options = struct {
     diagnostic: ?*Diagnostic = null,
     /// Archives written one after another (`cat a.tar b.tar`) are read
     /// as one: a block of zeros is passed over, and the input's end is the
-    /// end. Each archive's
-    /// global pax records end with it. Without this the first archive's end
-    /// is the end; with it, bytes after the zeros that are no header are
-    /// `error.Invalid`.
+    /// end. Each archive's global pax records end with it. Without this the
+    /// first archive's end is the end; with it, bytes after the zeros that
+    /// are no header are `error.Invalid`.
     concatenated: bool = false,
 };
 

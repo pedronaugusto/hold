@@ -273,9 +273,9 @@ pub fn beginRaw(w: *Writer, h: Header, declared: Raw) BeginError!*Io.Writer {
     return &w.counter;
 }
 
-/// Copies `record`, as `archive`'s `iterate` or `find` gives it, as it is: its bytes neither decoded
-/// nor encoded, so a method hold has no codec for and an encrypted entry copy
-/// too, the password not needed. The versions, flags, times, attributes,
+/// Copies `record`, as `archive`'s `iterate` or `find` gives it, as it is:
+/// its bytes neither decoded nor encoded, so a method hold has no codec for
+/// and an encrypted entry copy too, the password not needed. The versions, flags, times, attributes,
 /// comment and extra fields are the old entry's, its local header's own among
 /// them; ZIP64's field is made anew for this archive. The contents are not
 /// read, so a corrupt entry stays one. An error that is not about the old

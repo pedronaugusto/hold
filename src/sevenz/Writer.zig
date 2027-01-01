@@ -51,8 +51,8 @@ pub const Method = enum { lzma2, lzma, zstd, deflate, bzip2, copy };
 pub const Options = struct {
     method: Method = .lzma2,
     /// warp's level for the method: LZMA 0-9, zstd 1-22, DEFLATE 0-12, bzip2
-    /// 1-9; null is its default. LZMA holds ten times or so of its dictionary while
-    /// it compresses: 8 MiB at level 6.
+    /// 1-9; null is its default. LZMA holds ten times or so of its dictionary
+    /// while it compresses: 8 MiB at level 6.
     level: ?i32 = null,
     /// Files are packed together until a folder holds this many bytes. More
     /// compresses better, and costs a reader that wants one file the decoding
