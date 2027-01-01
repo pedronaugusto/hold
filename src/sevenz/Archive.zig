@@ -146,7 +146,7 @@ pub fn open(io: Io, gpa: Allocator, source: Source, options: Options) OpenError!
     const start = if (isProgram(&start_bytes))
         try a.findStart(size)
     else
-        header.parseStart(&start_bytes) catch return a.fail(0, .signature, error.Invalid);
+        header.parseStart(&start_bytes) orelse return a.fail(0, .signature, error.Invalid);
     // An empty archive has no header.
     if (start.len == 0) return a;
     const at = std.math.add(u64, a.base + header.start_len, start.offset) catch return a.fail(a.base + 8, .header_field, error.Invalid);
@@ -204,7 +204,7 @@ fn findStart(a: *Archive, size: u64) OpenError!header.Start {
         while (std.mem.findPos(u8, window, from, header.signature)) |found| : (from = found + 1) {
             // Whole in the next window, where there is one.
             if (n - found < header.start_len) break;
-            const start = header.parseStart(window[found..][0..header.start_len]) catch continue;
+            const start = header.parseStart(window[found..][0..header.start_len]) orelse continue;
             a.base = at + found;
             return start;
         }

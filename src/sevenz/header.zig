@@ -47,17 +47,13 @@ pub const Start = struct {
     crc: u32,
 };
 
-pub const StartError = error{
-    /// Not a 7z signature, a major version past 0, or the start header's
-    /// own CRC wrong.
-    Invalid,
-};
-
-pub fn parseStart(bytes: *const [start_len]u8) StartError!Start {
-    if (!std.mem.eql(u8, bytes[0..6], signature)) return error.Invalid;
-    if (bytes[6] != 0) return error.Invalid;
+/// Null where there is no 7z signature, the major version is past 0, or the
+/// start header's own CRC is wrong.
+pub fn parseStart(bytes: *const [start_len]u8) ?Start {
+    if (!std.mem.eql(u8, bytes[0..6], signature)) return null;
+    if (bytes[6] != 0) return null;
     const crc = std.mem.readInt(u32, bytes[8..12], .little);
-    if (@import("warp").crc32(0, bytes[12..32]) != crc) return error.Invalid;
+    if (@import("warp").crc32(0, bytes[12..32]) != crc) return null;
     return .{
         .offset = std.mem.readInt(u64, bytes[12..20], .little),
         .len = std.mem.readInt(u64, bytes[20..28], .little),

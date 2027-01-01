@@ -341,13 +341,13 @@ fn keptExtra(extra: []u8, renamed: bool) usize {
     while (it.next() catch aegis.assert.never("the reader checked every extra field")) |field| {
         const field_len = 4 + field.data.len;
         if (field.id != format.Extra.zip64 and !(renamed and field.id == format.Extra.unicode_path)) {
-            std.mem.copyForwards(u8, extra[kept..][0..field_len], extra[from..][0..field_len]);
+            @memmove(extra[kept..][0..field_len], extra[from..][0..field_len]);
             kept += field_len;
         }
         from += field_len;
     }
     // Fewer than four bytes that some writers pad the block with.
-    std.mem.copyForwards(u8, extra[kept..][0 .. extra.len - from], extra[from..]);
+    @memmove(extra[kept..][0 .. extra.len - from], extra[from..]);
     return kept + extra.len - from;
 }
 
