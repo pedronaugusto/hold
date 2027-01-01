@@ -11,11 +11,16 @@ follow [Semantic Versioning](https://semver.org/).
 - `lint_rules` for glint: `HD001`, a ban on by default, reports `std.tar.Iterator`, `std.tar.Writer`, `std.tar.extract`,
   `std.zip.Iterator` and `std.zip.extract` in a program that imports hold, and names `tar.Reader`, `tar.Writer`,
   `zip.Archive`, `extract` and `extractChosen` in their place.
+- `tar.Writer.Options.raw_names`: a pax archive's names, links and owners stand in an entry's own header as their bytes
+  are, as git writes them, and not in a record when they are not ASCII.
+- `tar.Writer.Options.flush`: with `false`, `finish` leaves the output's flush to the caller, whose compressor writes
+  other bytes after one.
 
 ### Fixed
 
-- A stored zip entry streamed with its `size` given has its compressed size in the local header, as it had its
-  uncompressed one. It was 0 there.
+- The local header of a stored zip entry that is streamed with its `size` given holds both its sizes, in the ZIP64 field
+  where it has one, and the compressed size counts the bytes AES adds to a sealed entry. The compressed size was 0
+  there; the central directory's was right.
 
 ## [0.6.0] - 2027-01-01
 

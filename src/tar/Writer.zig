@@ -30,6 +30,15 @@ pub const Options = struct {
     /// The longest prefix a ustar name splits off: 155 by the format, 154
     /// as git splits.
     ustar_prefix: u8 = header.prefix.len,
+    /// pax only: a name, link or owner that fits an entry's own header is
+    /// there as its bytes are, as git writes one, and no record names the
+    /// encoding. By default one that is not ASCII goes into a
+    /// record, whose encoding pax defines, and one that is not UTF-8 is
+    /// said to be bytes of none.
+    raw_names: bool = false,
+    /// Whether `finish` flushes the output: false where it is a
+    /// compressor's, which a flush gives other bytes.
+    flush: bool = true,
 };
 
 /// An entry, and how its header is spelled where the dialect leaves a
@@ -127,7 +136,7 @@ pub fn begin(w: *Writer, h: Header) BeginError!void {
     };
     const size = if (map) |m| std.math.add(u64, m.len + padding(m.len), data) catch return error.Unrepresentable else data;
     // Drafted whole before any of it is written.
-    var d: Draft = .{ .format = w.options.format };
+    var d: Draft = .{ .format = w.options.format, .as_bytes = w.options.format != .pax or w.options.raw_names };
     d.charset(e);
     if (map != null) d.sparse(e);
     try w.draftNames(&d, h);
@@ -230,6 +239,8 @@ fn line(w: *Writer, n: u64) error{WriteFailed}!void {
 /// An entry's header as it is made, and the pax records it needs.
 const Draft = struct {
     format: Format,
+    /// Whether a header's text may be of any bytes, or is ASCII alone.
+    as_bytes: bool,
     b: header.Block = std.mem.zeroes(header.Block),
     records: [16]pax.Record = undefined,
     n: usize = 0,
@@ -249,7 +260,7 @@ const Draft = struct {
     /// A pax header's text is UTF-8 unless its first record says otherwise:
     /// one says so where a name, link or owner is not.
     fn charset(d: *Draft, e: Entry) void {
-        if (d.format != .pax) return;
+        if (d.as_bytes) return;
         for ([_][]const u8{ e.name, e.link, e.uname, e.gname }) |s| {
             if (!text.validUtf8(s)) return d.record("hdrcharset", "BINARY");
         }
@@ -337,7 +348,7 @@ const Draft = struct {
     /// uname and gname, in records when they do not fit or are not ASCII.
     fn owners(d: *Draft, e: Entry) BeginError!void {
         inline for (.{ .{ header.uname, "uname", e.uname }, .{ header.gname, "gname", e.gname } }) |o| {
-            if (o[2].len <= o[0].len and (d.format != .pax or text.isAscii(o[2]))) {
+            if (o[2].len <= o[0].len and (d.as_bytes or text.isAscii(o[2]))) {
                 @memcpy(d.b[o[0].start..][0..o[2].len], o[2]);
             } else switch (d.format) {
                 .pax => {
@@ -354,7 +365,7 @@ const Draft = struct {
 /// a `/`), else in records (pax) or GNU long headers.
 fn draftNames(w: *Writer, d: *Draft, h: Header) BeginError!void {
     const e = h.entry;
-    const name_text = d.format != .pax or text.isAscii(e.name);
+    const name_text = d.as_bytes or text.isAscii(e.name);
     const split = if (e.name.len <= header.name.len) null else splitPrefix(e.name, w.options.ustar_prefix);
     if (h.sparse != null) {
         // Where a reader that knows no sparse files leaves the list and the
@@ -379,7 +390,7 @@ fn draftNames(w: *Writer, d: *Draft, h: Header) BeginError!void {
             putTruncated(header.name.slot(&d.b), h.ustar_name orelse e.name);
         },
     }
-    if (e.link.len <= header.linkname.len and (d.format != .pax or text.isAscii(e.link))) {
+    if (e.link.len <= header.linkname.len and (d.as_bytes or text.isAscii(e.link))) {
         @memcpy(d.b[header.linkname.start..][0..e.link.len], e.link);
     } else switch (d.format) {
         .ustar => return error.Unrepresentable,
@@ -443,7 +454,7 @@ pub fn finish(w: *Writer) FinishError!void {
     try w.zeros(2 * header.block_len);
     const record_len = @as(u64, w.options.blocking_factor) * header.block_len;
     try w.zeros((record_len - w.written % record_len) % record_len);
-    w.output.flush() catch return error.WriteFailed;
+    if (w.options.flush) w.output.flush() catch return error.WriteFailed;
     w.finished = true;
 }
 

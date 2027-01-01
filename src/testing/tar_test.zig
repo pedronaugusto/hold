@@ -100,6 +100,53 @@ test "contents past the entry's size are TooLong, staged in the writer's buffer 
     }
 }
 
+test "raw names stand in the entry's own header, of any bytes, and a long one alone in a record" {
+    const gpa = std.testing.allocator;
+    const block = 512;
+    for ([_][]const u8{ "caf\u{e9}", "latin-1 \xe9" }) |name| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{ .raw_names = true, .blocking_factor = 1 });
+        try tw.add(.{ .entry = .{ .name = name, .kind = .symlink, .link = name, .uname = name, .gname = name } }, "");
+        try tw.finish();
+        // The entry's header, and the two blocks an archive ends with: no record.
+        try std.testing.expectEqual(3 * block, out.written().len);
+        for ([_]usize{ 0, 157, 265, 297 }) |field| try std.testing.expectEqualStrings(name, std.mem.sliceTo(out.written()[field..], 0));
+    }
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{ .raw_names = true, .blocking_factor = 1 });
+    const long: [150]u8 = @splat(0xe9);
+    try tw.add(.{ .entry = .{ .name = &long } }, "");
+    try tw.finish();
+    try std.testing.expect(std.mem.find(u8, out.written(), " path=" ++ &long ++ "\n") != null);
+    try std.testing.expect(std.mem.find(u8, out.written(), "hdrcharset") == null);
+}
+
+test "finish flushes its output, or leaves that to the caller" {
+    const Counted = struct {
+        interface: std.Io.Writer,
+        flushes: u32 = 0,
+
+        fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+            w.end = 0;
+            return std.Io.Writer.countSplat(data, splat);
+        }
+
+        fn flush(w: *std.Io.Writer) std.Io.Writer.Error!void {
+            const c: *@This() = @alignCast(@fieldParentPtr("interface", w));
+            c.flushes += 1;
+        }
+    };
+    for ([_]bool{ true, false }) |flushed| {
+        var buffer: [64]u8 = undefined;
+        var counted: Counted = .{ .interface = .{ .buffer = &buffer, .vtable = &.{ .drain = Counted.drain, .flush = Counted.flush } } };
+        var tw: hold.tar.Writer = .init(&counted.interface, &.{}, .{ .flush = flushed });
+        try tw.finish();
+        try std.testing.expectEqual(@as(u32, @intFromBool(flushed)), counted.flushes);
+    }
+}
+
 test "a pax name, link or owner that is no UTF-8 reads back as bytes of no encoding" {
     const gpa = std.testing.allocator;
     for ([_]hold.Entry{
