@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.2] - 2027-01-01
+
 ### Fixed
 
 - `tar.Writer` with `raw_names` writes a symbolic link that holds a NUL, as git does: whole in the entry's header up to
@@ -480,7 +482,8 @@ follow [Semantic Versioning](https://semver.org/).
   over a source-shaped tree and two large files; `bench/rivals.sh` times
   libarchive and Go on the same rows over the same archives.
 
-[Unreleased]: https://github.com/pedronaugusto/hold/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/pedronaugusto/hold/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/pedronaugusto/hold/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/pedronaugusto/hold/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/pedronaugusto/hold/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/pedronaugusto/hold/compare/v0.4.0...v0.5.0
