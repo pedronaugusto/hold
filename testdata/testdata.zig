@@ -224,4 +224,6 @@ pub const compressed = [_]Case{
 pub const git = struct {
     pub const tar = @embedFile("git/tree.tar");
     pub const zip_store = @embedFile("git/tree-store.zip");
+    /// Two symbolic links that hold a NUL, of 100 and 101 bytes (git 2.56.1).
+    pub const links_nul = @embedFile("git/links-nul.tar");
 };

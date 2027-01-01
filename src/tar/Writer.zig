@@ -35,6 +35,9 @@ pub const Options = struct {
     /// encoding. By default one that is not ASCII goes into a
     /// record, whose encoding pax defines, and one that is not UTF-8 is
     /// said to be bytes of none.
+    ///
+    /// A symbolic link may then hold a NUL too, as one git archives may: all
+    /// its bytes are written, and most readers end the link at the NUL.
     raw_names: bool = false,
     /// Whether `finish` flushes the output: false where it is a
     /// compressor's, which a flush gives other bytes.
@@ -95,7 +98,8 @@ pub const BeginError = error{
     /// The entry's previous one still owes contents.
     EntryOpen,
     /// The dialect cannot hold a field (ustar), or a field is out of every
-    /// dialect's range: a name or link with a NUL, a device number past
+    /// dialect's range: a name with a NUL, a link with one but for a symbolic
+    /// link's under `Options.raw_names`, a device number past
     /// what a header holds, an `other` entry; or contents on a hard link
     /// outside pax, whose readers alone look for them. Or the entry is a file
     /// whose name ends in `/`, which readers take for a directory; or its
@@ -128,7 +132,10 @@ pub fn begin(w: *Writer, h: Header) BeginError!void {
     if (e.kind == .other) return error.Unrepresentable;
     // Every reader takes one for a directory, and its contents for the next header.
     if (e.kind == .file and std.mem.endsWith(u8, e.name, "/")) return error.Unrepresentable;
-    if (std.mem.findScalar(u8, e.name, 0) != null or std.mem.findScalar(u8, e.link, 0) != null) return error.Unrepresentable;
+    if (std.mem.findScalar(u8, e.name, 0) != null) return error.Unrepresentable;
+    // A hard link's is an earlier entry's name.
+    const any_link = e.kind == .symlink and w.options.format == .pax and w.options.raw_names;
+    if (!any_link and std.mem.findScalar(u8, e.link, 0) != null) return error.Unrepresentable;
     const map: ?Map = if (h.sparse) |runs| try Map.of(w.options.format, e, runs) else null;
     const data: u64 = if (map) |m| m.data else switch (e.kind) {
         .file, .hardlink => e.size,

@@ -64,6 +64,31 @@ test "git's tar, byte for byte" {
     try std.testing.expectEqualSlices(u8, testdata.git.tar, out.written());
 }
 
+test "git's tar of links that hold a NUL, byte for byte, in the header and in a record" {
+    const gpa = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var tw: hold.tar.Writer = .init(&out.writer, &.{}, .{ .checksum = .nul, .ustar_prefix = 154, .raw_names = true });
+    const root: hold.Entry = .{ .name = "", .mtime = time, .uname = "root", .gname = "root" };
+    var global = root;
+    global.name = "pax_global_header";
+    try tw.global(.{ .entry = global, .pax_mode = 0o666, .records = &.{.{ .key = "comment", .value = "708915421a17e7011003198c23c7765dfb8fafdf" }} });
+    const long_oid = "162112ef37b13152304a62f008ff6a83255612e2";
+    const links = [_]struct { name: []const u8, link: []const u8 }{
+        .{ .name = "link100", .link = "to\x00" ++ rep('t', 97) },
+        .{ .name = "link101", .link = "to\x00" ++ rep('t', 98) },
+    };
+    for (links) |l| {
+        var e = root;
+        e.name = l.name;
+        e.kind = .symlink;
+        e.link = l.link;
+        try tw.add(.{ .entry = e, .pax_name = long_oid ++ ".paxheader", .pax_mode = 0o666, .ustar_link = "see " ++ long_oid ++ ".paxheader" }, "");
+    }
+    try tw.finish();
+    try std.testing.expectEqualSlices(u8, testdata.git.links_nul, out.written());
+}
+
 test "git's stored zip, byte for byte" {
     const gpa = std.testing.allocator;
     var out: std.Io.Writer.Allocating = .init(gpa);

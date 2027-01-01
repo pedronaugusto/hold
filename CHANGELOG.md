@@ -6,6 +6,12 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `tar.Writer` with `raw_names` writes a symbolic link that holds a NUL, as git does: whole in the entry's header up to
+  100 bytes, and whole in a `linkpath` record past them. It was `error.Unrepresentable`, and still is without the
+  option. Most readers end such a link at the NUL.
+
 ## [0.6.1] - 2027-01-01
 
 ### Added

@@ -123,6 +123,26 @@ test "raw names stand in the entry's own header, of any bytes, and a long one al
     try std.testing.expect(std.mem.find(u8, out.written(), "hdrcharset") == null);
 }
 
+test "a NUL is a symbolic link's alone, and only where names are raw" {
+    const symlink: hold.Entry = .{ .name = "l", .kind = .symlink, .link = "to\x00more" };
+    const hardlink: hold.Entry = .{ .name = "l", .kind = .hardlink, .link = "to\x00more" };
+    const named: hold.Entry = .{ .name = "l\x00more", .kind = .symlink, .link = "to" };
+    const cases = [_]struct { entry: hold.Entry, options: hold.tar.Writer.Options }{
+        .{ .entry = symlink, .options = .{} },
+        .{ .entry = symlink, .options = .{ .format = .ustar, .raw_names = true } },
+        .{ .entry = symlink, .options = .{ .format = .gnu, .raw_names = true } },
+        .{ .entry = hardlink, .options = .{ .raw_names = true } },
+        .{ .entry = named, .options = .{ .raw_names = true } },
+    };
+    for (cases) |case| {
+        var buffer: [1]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&buffer);
+        var tw: hold.tar.Writer = .init(&out, &.{}, case.options);
+        try std.testing.expectError(error.Unrepresentable, tw.begin(.{ .entry = case.entry }));
+        try std.testing.expectEqual(0, out.end);
+    }
+}
+
 test "finish flushes its output, or leaves that to the caller" {
     const Counted = struct {
         interface: std.Io.Writer,
