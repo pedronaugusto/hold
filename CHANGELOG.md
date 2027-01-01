@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.1] - 2027-01-01
+
 ### Added
 
 - `lint_rules` for glint: `HD001`, a ban on by default, reports `std.tar.Iterator`, `std.tar.Writer`, `std.tar.extract`,
@@ -15,6 +17,10 @@ follow [Semantic Versioning](https://semver.org/).
   are, as git writes them, and not in a record when they are not ASCII.
 - `tar.Writer.Options.flush`: with `false`, `finish` leaves the output's flush to the caller, whose compressor writes
   other bytes after one.
+
+### Changed
+
+- Developed on preflight 0.28.1.
 
 ### Fixed
 
@@ -468,7 +474,8 @@ follow [Semantic Versioning](https://semver.org/).
   over a source-shaped tree and two large files; `bench/rivals.sh` times
   libarchive and Go on the same rows over the same archives.
 
-[Unreleased]: https://github.com/pedronaugusto/hold/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/pedronaugusto/hold/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/pedronaugusto/hold/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/pedronaugusto/hold/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/pedronaugusto/hold/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/pedronaugusto/hold/compare/v0.3.1...v0.4.0
