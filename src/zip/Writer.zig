@@ -597,8 +597,11 @@ fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw, flags_in: ?u16) 
     const size_known: ?u64 = if (known) |k| k.size else h.size;
     const descriptor = h.descriptor or known == null;
     const sealed: ?aes.Strength = if (w.sealer != null) h.encryption.?.strength else null;
+    // Stored contents are as long in the archive as out of it, but for what AES adds.
+    const stored_len: ?u64 = if (method == .stored) size_known else null;
+    const compressed_known: ?u64 = if (known) |k| k.compressed else if (stored_len) |n| n +| @as(u64, if (sealed) |s| aes.overhead(@backingInt(s)) else 0) else null;
     const big_size = if (size_known) |n| n >= 0xffffffff else false;
-    const big_compressed = if (known) |k| k.compressed >= 0xffffffff else false;
+    const big_compressed = if (compressed_known) |n| n >= 0xffffffff else false;
     const local_zip64 = switch (h.zip64) {
         .always => true,
         .auto => big_size or big_compressed,
@@ -625,7 +628,7 @@ fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw, flags_in: ?u16) 
         x.int(u16, format.Extra.zip64);
         x.int(u16, 16);
         x.int(u64, size_known orelse 0);
-        x.int(u64, if (known) |k| k.compressed else 0);
+        x.int(u64, compressed_known orelse 0);
     }
     if (h.extended_time) if (unixTime(e)) |t| {
         x.int(u16, format.Extra.unix_time);
@@ -654,7 +657,7 @@ fn start(w: *Writer, h: Header, raw_info: ?Raw, known_in: ?Raw, flags_in: ?u16) 
     f.int(u16, dos.time);
     f.int(u16, dos.date);
     f.int(u32, if (known) |k| (if (h.descriptor or sealed != null) 0 else k.crc) else 0);
-    f.int(u32, if (local_zip64) 0xffffffff else if (known) |k| (if (h.descriptor and method != .stored) 0 else @as(u32, @intCast(k.compressed))) else 0);
+    f.int(u32, if (local_zip64) 0xffffffff else if (compressed_known) |n| (if (h.descriptor and method != .stored) 0 else @as(u32, @intCast(n))) else 0);
     f.int(u32, if (local_zip64) 0xffffffff else if (size_known) |n| @as(u32, @intCast(n)) else 0);
     f.int(u16, @intCast(e.name.len));
     f.int(u16, @intCast(own_extra.len + h.extra.len));

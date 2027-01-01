@@ -12,6 +12,11 @@ follow [Semantic Versioning](https://semver.org/).
   `std.zip.Iterator` and `std.zip.extract` in a program that imports hold, and names `tar.Reader`, `tar.Writer`,
   `zip.Archive`, `extract` and `extractChosen` in their place.
 
+### Fixed
+
+- A stored zip entry streamed with its `size` given has its compressed size in the local header, as it had its
+  uncompressed one. It was 0 there.
+
 ## [0.6.0] - 2027-01-01
 
 ### Breaking

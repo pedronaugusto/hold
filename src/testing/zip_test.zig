@@ -496,6 +496,34 @@ test "a data descriptor of eight-byte sizes reads without a ZIP64 field in the l
     try std.testing.expectEqual(null, try st.next());
 }
 
+test "contents stored as they stream, of a length known before them, have both their sizes in the local header" {
+    const gpa = std.testing.allocator;
+    const plain = "stored as they are";
+    var password: aegis.SecretBytes = try .init(gpa, 4);
+    defer password.deinit(gpa);
+    try password.replace("hold");
+    for ([_]bool{ false, true }) |sealed| for ([_]hold.zip.Writer.Zip64{ .auto, .always }) |zip64| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var zw: hold.zip.Writer = .init(gpa, &out.writer, .{});
+        defer zw.deinit();
+        const w = try zw.begin(.{ .entry = .{ .name = "a" }, .method = .stored, .size = plain.len, .zip64 = zip64, .encryption = if (sealed) .{ .password = &password, .strength = .aes256, .io = std.testing.io } else null });
+        try w.writeAll(plain);
+        try zw.end();
+        const local = out.written();
+        // AES-256 puts a salt of 16 bytes and a verifier of 2 before them, and a MAC of 10 after.
+        const in_archive: u64 = plain.len + @as(u64, if (sealed) 28 else 0);
+        if (zip64 == .always) {
+            const extra = local[30 + "a".len + 4 ..];
+            try std.testing.expectEqual(plain.len, std.mem.readInt(u64, extra[0..8], .little));
+            try std.testing.expectEqual(in_archive, std.mem.readInt(u64, extra[8..16], .little));
+        } else {
+            try std.testing.expectEqual(in_archive, std.mem.readInt(u32, local[18..22], .little));
+            try std.testing.expectEqual(plain.len, std.mem.readInt(u32, local[22..26], .little));
+        }
+    };
+}
+
 test "a zip is read forward from an input with no buffer, sizes in descriptors too" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
