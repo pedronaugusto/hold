@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
 ### Breaking
 
 - `sevenz.Writer.Method` has `bzip2`: a `switch` over it needs its arm.
@@ -20,6 +22,10 @@ follow [Semantic Versioning](https://semver.org/).
   one, each with its own global pax records.
 - `sevenz.Archive` opens a self-extracting archive: one behind a program of Windows, ELF or Mach-O, looked for in as many
   bytes as `sevenz.Archive.Options.program` says (8 MiB). `sevenz.Archive.base` is the program's length.
+
+### Changed
+
+- Developed on preflight 0.28.0.
 
 ## [0.5.0] - 2026-12-29
 
@@ -446,7 +452,8 @@ follow [Semantic Versioning](https://semver.org/).
   over a source-shaped tree and two large files; `bench/rivals.sh` times
   libarchive and Go on the same rows over the same archives.
 
-[Unreleased]: https://github.com/pedronaugusto/hold/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/pedronaugusto/hold/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/pedronaugusto/hold/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/pedronaugusto/hold/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/pedronaugusto/hold/compare/v0.3.1...v0.4.0
 [0.2.3]: https://github.com/pedronaugusto/hold/compare/v0.2.2...v0.2.3
