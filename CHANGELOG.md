@@ -6,6 +6,12 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- A zstd entry's frame headers are read with its contents, as an xz entry's are. A malformed first frame is
+  found as the contents are read, and so is a window past `Limits.window`, where opening the entry told them. An empty
+  zstd stream is still refused as the entry is opened.
+
 ## [0.6.2] - 2027-01-01
 
 ### Fixed

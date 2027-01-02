@@ -663,8 +663,6 @@ test "an AES entry of two bytes that was changed says so, by every method" {
     for ([_]hold.zip.Method{ .stored, .deflate, .zstd, .lzma, .xz, .bzip2 }) |method| {
         const compressed = try compress(gpa, method, "hi");
         defer gpa.free(compressed);
-        // Shorter than the longest frame header, all of which is looked for.
-        if (method == .zstd) try std.testing.expect(compressed.len < 18);
         for ([_]usize{ 0, compressed.len - 1 }) |at| {
             const bytes = try encryptedZip(gpa, method, compressed, "hi".len);
             defer gpa.free(bytes);
@@ -676,7 +674,7 @@ test "an AES entry of two bytes that was changed says so, by every method" {
             }
             const changed = readEntry(gpa, bytes, "a");
             switch (method) {
-                .stored, .zstd => try std.testing.expectError(error.AuthenticationFailed, changed),
+                .stored => try std.testing.expectError(error.AuthenticationFailed, changed),
                 // Their codec may find it first.
                 else => if (changed) |_| return error.TestUnexpectedResult else |e| try std.testing.expect(e != error.ReadFailed),
             }
