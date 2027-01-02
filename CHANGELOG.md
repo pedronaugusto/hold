@@ -6,11 +6,14 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.3] - 2027-01-02
+
 ### Changed
 
 - A zstd entry's frame headers are read with its contents, as an xz entry's are. A malformed first frame is
   found as the contents are read, and so is a window past `Limits.window`, where opening the entry told them. An empty
   zstd stream is still refused as the entry is opened.
+- Pins airlock 0.11.1; developed on preflight 0.28.1.
 
 ## [0.6.2] - 2027-01-01
 
@@ -488,7 +491,8 @@ follow [Semantic Versioning](https://semver.org/).
   over a source-shaped tree and two large files; `bench/rivals.sh` times
   libarchive and Go on the same rows over the same archives.
 
-[Unreleased]: https://github.com/pedronaugusto/hold/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/pedronaugusto/hold/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/pedronaugusto/hold/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/pedronaugusto/hold/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/pedronaugusto/hold/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/pedronaugusto/hold/compare/v0.5.0...v0.6.0
