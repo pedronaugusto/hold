@@ -7,7 +7,6 @@ const Allocator = std.mem.Allocator;
 const aegis = @import("aegis");
 const warp = @import("warp");
 const Limits = @import("Limits.zig");
-const Bounded = @import("Bounded.zig");
 
 /// A compression method by zip's numbering (APPNOTE 4.4.5), which 7z's
 /// coders map onto.
@@ -65,7 +64,7 @@ pub const Decoder = struct {
     const State = union(enum) {
         stored: *Io.Reader,
         deflate: warp.Inflate.Reader,
-        zstd: Zstd,
+        zstd: warp.zstd.GrowingReader,
         lzma: warp.lzma.Decompress.Reader,
         xz: warp.xz.Decompress.Reader,
         bzip2: warp.bzip2.Decompress.Reader,
@@ -157,11 +156,23 @@ pub const Decoder = struct {
                 d.state = .{ .xz = .init(gpa, input, d.buffer, max_window, .{ .streams = if (options.self_terminated) .one else .all }) };
             },
             .zstd => {
-                d.state = .{ .zstd = .{ .input = input, .gpa = gpa, .limit = limits.window, .all = !options.self_terminated } };
-                d.state.zstd.interface.buffer = &d.state.zstd.own;
+                // A stream's frames may each name another window (7-Zip's
+                // starts with an empty frame of a small one): the reader's
+                // memory grows as they come, within `Limits.window`.
+                d.buffer = try gpa.alignedAlloc(u8, .@"4", read_len);
+                errdefer gpa.free(d.buffer);
+                const max_window: aegis.units.Bytes(usize) = .fromRaw(std.math.cast(usize, limits.window.raw()) orelse std.math.maxInt(usize));
+                var zstd = warp.zstd.GrowingReader.init(gpa, input, d.buffer, .{
+                    .decompress = .{ .frames = if (options.self_terminated) .one else .all },
+                    .max_window = max_window,
+                }) catch aegis.assert.never("the frames have their magic numbers");
+                errdefer zstd.deinit();
                 // An entry's stream starts with a frame.
-                const first = try Zstd.nextFrame(input) orelse return error.Invalid;
-                try d.state.zstd.begin(first);
+                _ = input.peekGreedy(1) catch |e| return switch (e) {
+                    error.EndOfStream => error.Invalid,
+                    error.ReadFailed => error.ReadFailed,
+                };
+                d.state = .{ .zstd = zstd };
             },
             else => return error.UnsupportedMethod,
         }
@@ -181,8 +192,7 @@ pub const Decoder = struct {
 
     pub fn deinit(d: *Decoder) void {
         switch (d.state) {
-            .zstd => |z| d.gpa.free(z.memory),
-            .xz => |*r| r.deinit(),
+            inline .zstd, .xz => |*r| r.deinit(),
             else => {},
         }
         d.gpa.free(d.buffer);
@@ -221,13 +231,8 @@ pub const Decoder = struct {
             // A converter takes any bytes.
             .stored, .filter => null,
             .deflate => |*r| if (r.err() != null) error.CorruptStream else null,
-            .zstd => |*r| if (r.failure) |e| switch (e) {
-                error.LimitExceeded => error.LimitExceeded,
-                error.OutOfMemory => error.OutOfMemory,
-                error.UnsupportedMethod, error.Invalid, error.ReadFailed => error.CorruptStream,
-            } else if (r.frame.err() != null) error.CorruptStream else null,
             .lzma => |*r| if (r.err() != null) error.CorruptStream else null,
-            .xz => |*r| if (r.err()) |e| switch (e) {
+            inline .zstd, .xz => |*r| if (r.err()) |e| switch (e) {
                 error.WindowTooLarge => error.LimitExceeded,
                 error.OutOfMemory => error.OutOfMemory,
                 else => error.CorruptStream,
@@ -235,106 +240,6 @@ pub const Decoder = struct {
             .bzip2 => |*r| if (r.err() != null) error.CorruptStream else null,
             .lz4 => |*r| if (r.err() != null) error.CorruptStream else null,
         };
-    }
-};
-
-/// zstd's frames one at a time, each over the window its own header
-/// names: a stream's frames may name different windows (7-Zip's starts
-/// with an empty frame of a small one), so the memory grows to the
-/// largest, within `Limits.window`, as the frames come.
-const Zstd = struct {
-    interface: Io.Reader = .{ .vtable = &.{ .stream = stream, .readVec = readVec }, .buffer = &.{}, .seek = 0, .end = 0 },
-    own: [Decoder.read_len]u8 = undefined,
-    input: *Io.Reader,
-    gpa: Allocator,
-    limit: Limits.Bytes,
-    /// Every frame until the input ends, or the first alone.
-    all: bool,
-    frame: warp.zstd.Decompress.Reader = undefined,
-    memory: []align(4) u8 = &.{},
-    /// A later frame's header was malformed or past the limit.
-    failure: ?DecodeError = null,
-
-    /// The next zstd frame's header, skippable frames before it read
-    /// through; null where the input ends.
-    fn nextFrame(input: *Io.Reader) DecodeError!?warp.zstd.FrameHeader {
-        while (true) {
-            const head = input.peek(18) catch |e| switch (e) {
-                // A stream shorter than the longest frame header.
-                error.EndOfStream => input.peekGreedy(1) catch |short| switch (short) {
-                    error.EndOfStream => return null,
-                    error.ReadFailed => return error.ReadFailed,
-                },
-                error.ReadFailed => return error.ReadFailed,
-            };
-            switch (warp.zstd.frameHeader(head, .standard) catch return error.Invalid) {
-                .zstd => |h| return h,
-                .skippable => |s| Bounded.skip(input, 8 + @as(u64, s.len)) catch |e| return switch (e) {
-                    error.EndOfStream => error.Invalid,
-                    error.ReadFailed => error.ReadFailed,
-                },
-            }
-        }
-    }
-
-    /// Decodes the frame `h` heads, in memory sized by its window.
-    fn begin(z: *Zstd, h: warp.zstd.FrameHeader) DecodeError!void {
-        if (Limits.over(z.limit, h.window_size)) return error.LimitExceeded;
-        // Past the address space no memory is found.
-        const window = std.math.cast(usize, h.window_size) orelse return error.OutOfMemory;
-        const need = Decoder.read_len +| window +| h.blockMax() +| warp.zstd.decompress_margin;
-        if (need > z.memory.len) {
-            z.gpa.free(z.memory);
-            z.memory = &.{};
-            z.memory = try z.gpa.alignedAlloc(u8, .@"4", need);
-        }
-        z.frame = .init(z.input, z.memory, .{ .frames = .one });
-    }
-
-    fn readInto(z: *Zstd, out: []u8) Io.Reader.Error!usize {
-        while (true) {
-            const n = try z.frame.interface.readSliceShort(out);
-            if (n != 0 or out.len == 0) return n;
-            try z.nextOrEnd();
-        }
-    }
-
-    /// Begins the frame after one that ended; `EndOfStream` where none is.
-    fn nextOrEnd(z: *Zstd) Io.Reader.Error!void {
-        if (!z.all) return error.EndOfStream;
-        const next = nextFrame(z.input) catch |e| {
-            if (e != error.ReadFailed) z.failure = e;
-            return error.ReadFailed;
-        };
-        const h = next orelse return error.EndOfStream;
-        z.begin(h) catch |e| {
-            z.failure = e;
-            return error.ReadFailed;
-        };
-    }
-
-    /// From the frame to the writer: the reader's own buffer may hold bytes
-    /// not yet read.
-    fn stream(interface: *Io.Reader, writer: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
-        const z: *Zstd = @alignCast(@fieldParentPtr("interface", interface));
-        if (limit == .nothing) return 0;
-        while (true) {
-            return z.frame.interface.stream(writer, limit) catch |e| switch (e) {
-                error.EndOfStream => {
-                    try z.nextOrEnd();
-                    continue;
-                },
-                error.ReadFailed, error.WriteFailed => |other| return other,
-            };
-        }
-    }
-
-    fn readVec(interface: *Io.Reader, data: [][]u8) Io.Reader.Error!usize {
-        const z: *Zstd = @alignCast(@fieldParentPtr("interface", interface));
-        if (data[0].len != 0) return z.readInto(data[0]);
-        const n = try z.readInto(interface.buffer[interface.end..]);
-        interface.end += n;
-        return 0;
     }
 };
 
@@ -648,7 +553,35 @@ test "a skippable frame longer than the stream is refused, whatever length it na
     // the frame's own eight these are past 32 bits.
     for ([_][]const u8{ "\x50\x2a\x4d\x18\xff\xff\xff\xff", "\x50\x2a\x4d\x18\xf8\xff\xff\xffabc" }) |long| {
         var in: Io.Reader = .fixed(long);
-        try std.testing.expectError(error.Invalid, d.init(gpa, .{ .method = .zstd }, &in, .{}));
+        try d.init(gpa, .{ .method = .zstd }, &in, .{});
+        defer d.deinit();
+        try std.testing.expectError(error.ReadFailed, d.reader().allocRemaining(gpa, .unlimited));
+        try std.testing.expectEqual(error.CorruptStream, d.failure().?);
+    }
+    var none: Io.Reader = .fixed("");
+    try std.testing.expectError(error.Invalid, d.init(gpa, .{ .method = .zstd }, &none, .{}));
+}
+
+test "zstd's frames are read over the window each one's header names, and one past the limit refused there" {
+    const gpa = std.testing.allocator;
+    // RFC 8878, 3.1.1: a frame of a 1 KiB window, then one of 1 MiB, each of
+    // one raw block, the last.
+    const frames = "\x28\xb5\x2f\xfd\x00\x00\x19\x00\x00abc" ++ "\x28\xb5\x2f\xfd\x00\x50\x19\x00\x00def";
+    for ([_]struct { bool, Limits.Bytes, []const u8, ?Decoder.Failure }{
+        .{ false, .literal("1MiB"), "abcdef", null },
+        .{ false, .literal("64KiB"), "abc", error.LimitExceeded },
+        .{ true, .literal("64KiB"), "abc", null },
+    }) |case| {
+        var in: Io.Reader = .fixed(frames);
+        var d: Decoder = undefined;
+        try d.init(gpa, .{ .method = .zstd }, &in, .{ .self_terminated = case[0], .limits = .{ .window = case[1] } });
+        defer d.deinit();
+        var got: [8]u8 = undefined;
+        var w: Io.Writer = .fixed(&got);
+        if (d.reader().streamRemaining(&w)) |_| {} else |_| {}
+        try std.testing.expectEqualStrings(case[2], w.buffered());
+        try std.testing.expectEqual(case[3], d.failure());
+        if (case[0]) try std.testing.expectEqual(frames.len / 2, in.seek);
     }
 }
 
